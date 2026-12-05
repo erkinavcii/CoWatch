@@ -71,6 +71,8 @@ copy .env.example .env      # optional, for developers: settings normally go on 
 
 Python packages go into the project's `.venv` folder. `npm.cmd` instead of `npm` avoids PowerShell's script execution policy. If `py` is not available, use `python` in the first line. On macOS/Linux: `pip install -r requirements.txt`, `cd torrent-helper && npm install && cd ..`, `python3 run.py`.
 
+A desktop shortcut when running from source: `powershell -ExecutionPolicy Bypass -File tools\masaustu-kisayolu.ps1` puts a "CoWatch" shortcut on the desktop (once is enough). It runs `tools\cowatch-baslat.ps1`, which starts Tailscale if it is off, starts `run.py` in a new window if the server is not running, and opens the room in the browser. It reads the port the way `run.py` does: environment variable, `.env`, or Settings.
+
 `run.py` prints two links (its console messages are in Turkish):
 
 ```

@@ -78,6 +78,7 @@ cd torrent-helper; npm.cmd install; cd ..
 | `tray.py` | Kurulu uygulamanın `CoWatch.exe`'si: tepsi simgesi ve menüsü (`pystray`), `Launcher`'ı bir iş parçacığında çalıştırır, odayı tarayıcıda açar |
 | `server/version.py`, `server/updates.py` | Uygulamanın sürümü (tek yer); GitHub'daki son sürüme günde bir bakış (`UpdateCheck`), host'a "yeni sürüm çıktı" notu |
 | `tools/build_windows.ps1`, `tools/cowatch.iss` | Kurulum dosyası: PyInstaller (klasör modu), ffmpeg (BtbN GPL shared) ve Node `tools\` klasörüne, Inno Setup; çıktı `dist\`. `.github/workflows/release.yml` `v*` etiketinde bunu Windows'ta çalıştırıp sürüme yükler |
+| `tools/cowatch-baslat.ps1`, `tools/masaustu-kisayolu.ps1` | Kaynak koddan çalıştırmak için masaüstü kısayolu: Tailscale'i açar, `run.py`'yi başlatır, odayı açar (port ortamdan, `.env`'den ya da `data/settings.json`'dan); kısayolu kuran betik simge yoksa `build/cowatch.ico`'yu `tray.draw_icon` ile yapar. İkisi de BOM'lu UTF-8 (PowerShell 5.1 BOM'suzu ANSI okur) |
 | `tests/` | pytest testleri; `tests/e2e/` tarayıcı testleri (pytest toplamaz) |
 
 ## Bilinen tuzaklar
