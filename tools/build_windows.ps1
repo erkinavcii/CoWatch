@@ -16,7 +16,7 @@ Needs: the project's .venv, Inno Setup 6, and torrent-helper's npm packages.
 #>
 param(
     [string]$Version = "",  # default: VERSION in server\version.py, the one place it is written
-    [string]$FfmpegZip = "ffmpeg-n9.0-latest-win64-gpl-shared-9.0.zip",
+    [string]$FfmpegZip = "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip",  # gone from "latest": the newest nX.Y is used
     [string]$NodeVersion = "",  # default: the version of the node on PATH
     [switch]$VersionOnly  # only check the version and print it (the release workflow, before building)
 )
@@ -80,8 +80,22 @@ Step "ffmpeg"
 $tools = Join-Path $app "tools"
 $licenses = Join-Path $app "licenses"
 New-Item -ItemType Directory -Force $tools, $licenses | Out-Null
+# BtbN keeps only the newest release builds under "latest" (9.0 went when 9.1 came): when the
+# named one is not there, take the newest numbered (not master) GPL shared build it has.
+$ffBase = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
+if (-not (Test-Path (Join-Path $cache $FfmpegZip))) {
+    try { Invoke-WebRequest -UseBasicParsing -Method Head "$ffBase/$FfmpegZip" | Out-Null }
+    catch {
+        $assets = (Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest").assets.name
+        $newest = $assets | Where-Object { $_ -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-gpl-shared-[\d.]+\.zip$' } |
+            Sort-Object { [version]($_ -replace '^ffmpeg-n(\d+\.\d+)-.*$', '$1') } | Select-Object -Last 1
+        if (-not $newest) { throw "no ffmpeg build found at $ffBase" }
+        Write-Host "   $FfmpegZip is gone; using $newest"
+        $FfmpegZip = $newest
+    }
+}
 $ffZip = Join-Path $cache $FfmpegZip
-Fetch "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$FfmpegZip" $ffZip
+Fetch "$ffBase/$FfmpegZip" $ffZip
 $ffDir = Join-Path $cache ([IO.Path]::GetFileNameWithoutExtension($FfmpegZip))
 if (-not (Test-Path $ffDir)) { Expand-Archive $ffZip -DestinationPath $cache }
 Copy-Item (Join-Path $ffDir "bin\*") $tools -Exclude "ffplay.exe"
