@@ -1,6 +1,8 @@
 """Browser test: what a film file carries. A video with two sound tracks and two subtitles inside
 is opened by the host; both windows get the file's subtitles as tracks, the sound track is
-switched for the room, and the settings page shows the storage of downloaded torrents. Then a
+switched for the room, and the settings page shows the storage of downloaded torrents; a host
+page told the film is a torrent gets the torrent row's buttons (delete the others, open the
+folder). Then a
 25-minute film: two subtitles made for other versions of it are aligned by hand in the panel.
 
     python tests/e2e/film_file.py [--headed]
@@ -9,6 +11,7 @@ switched for the room, and the settings page shows the storage of downloaded tor
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -246,9 +249,75 @@ def run(headed: bool) -> None:
                   a.is_visible("#storageSet") and "Torrent yardımcısı çalışmıyor" in info
                   and a.is_disabled("#storageClean"), info)
 
-            # ---- aligning a subtitle by hand (the panel in the chat's box), for me only
             a.click("#settingsClose")
             a.wait_for_selector("#settingsOverlay", state="hidden")
+
+            # ---- the torrent row: a third host page is told the film came from a torrent
+            # (the room's messages and /api/status are changed on the way), the helper's answers
+            # are pretended, and opening the folder is answered here instead of opening Explorer.
+            calls: list[str] = []
+            store = {"total": 7 * 2**30, "kept": 2**30}
+
+            def to_torrent(raw):
+                try:
+                    msg = json.loads(raw)
+                except (TypeError, ValueError):
+                    return raw
+                if isinstance(msg, dict) and isinstance(msg.get("media"), dict):
+                    msg["media"]["source"] = "torrent"
+                return json.dumps(msg)
+
+            def ws_route(ws):
+                server_ws = ws.connect_to_server()
+                server_ws.on_message(lambda m: ws.send(to_torrent(m)))
+                ws.on_message(lambda m: server_ws.send(m))
+
+            def status_route(route):
+                body = route.fetch().json()
+                body["torrent"] = {"progress": 0.42, "downloadSpeed": 2**20, "uploadSpeed": 0, "numPeers": 3}
+                route.fulfill(json=body)
+
+            def storage_route(route):
+                calls.append("storage")
+                route.fulfill(json=store)
+
+            def cleanup_route(route):
+                calls.append("cleanup")
+                store["total"] = store["kept"]
+                route.fulfill(json={"freed": 6 * 2**30, "failed": 0, "total": store["kept"], "kept": store["kept"]})
+
+            def folder_route(route):
+                calls.append("folder")
+                route.fulfill(json={"ok": True})
+
+            cctx = browser.new_context(viewport={"width": 1280, "height": 860}, locale="tr-TR")
+            c = cctx.new_page()
+            c.on("pageerror", lambda exc: errors.append(f"torrent page pageerror: {exc}"))
+            c.route_web_socket("**/ws*", ws_route)
+            c.route("**/api/status*", status_route)
+            c.route("**/api/torrents/storage*", storage_route)
+            c.route("**/api/torrents/cleanup*", cleanup_route)
+            c.route("**/api/torrents/folder*", folder_route)
+            c.goto(f"{base}/?k={KEY}")
+            c.fill("#nameInput", "Torrent")
+            c.click("#joinForm button[type=submit]")
+            c.wait_for_selector("#torrentClean:not([hidden])", timeout=20000)
+            clean_text = c.inner_text("#torrentClean")
+            check("the host's torrent row has Diğerlerini sil with the space it frees, and Klasörü aç",
+                  c.is_visible("#torrentTools") and "6" in clean_text and "GB" in clean_text
+                  and c.is_visible("#torrentFolder") and "42" in c.inner_text("#torrentInfo"), clean_text)
+            c.once("dialog", lambda d: d.accept())
+            c.click("#torrentClean")
+            c.wait_for_selector("#torrentClean", state="hidden", timeout=10000)
+            c.click("#torrentFolder")
+            deadline = time.monotonic() + 5
+            while "folder" not in calls and time.monotonic() < deadline:
+                c.wait_for_timeout(100)
+            check("deleting asks first, then the button goes (nothing left to free); the folder button asks the server",
+                  calls.count("cleanup") == 1 and "folder" in calls, str(calls))
+            cctx.close()
+
+            # ---- aligning a subtitle by hand (the panel in the chat's box), for me only
             long_film = make_long_video(tmp)
             a.evaluate("() => window.scrollTo(0, 0)")
             a.fill("#pathInput", str(long_film))

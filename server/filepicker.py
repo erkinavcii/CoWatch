@@ -5,6 +5,8 @@ does not help: it never reveals the full path of the picked file, and ffmpeg nee
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import threading
 from typing import Optional
 
@@ -22,6 +24,19 @@ class PickerError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+def open_folder(path) -> bool:
+    """Show a folder in the host's file manager (Explorer, Finder, the desktop's own)."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(path))  # the host's own folder, on the host's own screen
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
 
 
 def pick_video(title: str) -> Optional[str]:

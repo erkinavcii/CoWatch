@@ -20,6 +20,7 @@
     screenQualityHint: $('#screenQualityHint'), screenStats: $('#screenStats'),
     peerStopShare: $('#peerStopShare'), mediaLockHint: $('#mediaLockHint'),
     mediaInfo: $('#mediaInfo'), torrentInfo: $('#torrentInfo'), closeMedia: $('#closeMedia'),
+    torrentTools: $('#torrentTools'), torrentClean: $('#torrentClean'), torrentFolder: $('#torrentFolder'),
     primarySel: $('#primarySel'), secondarySel: $('#secondarySel'), offsetField: $('#offsetField'), offsetRows: $('#offsetRows'),
     sizeRange: $('#sizeRange'), bottomRange: $('#bottomRange'), searchForm: $('#searchForm'),
     searchLangs: $('#searchLangs'), osOff: $('#osOff'), uploadForm: $('#uploadForm'), subFile: $('#subFile'),
@@ -3566,10 +3567,10 @@
       el.storageInfo.textContent = errorText(err);
     }
   }
-  el.storageClean.addEventListener('click', async () => {
-    if (!confirm(t('set_storage_confirm', { size: fmtBytes(STORE.free) }))) return;
-    el.storageClean.disabled = true;
-    el.storageClean.classList.add('busy');
+  async function cleanTorrents (btn, free) {
+    if (!confirm(t('set_storage_confirm', { size: fmtBytes(free) }))) return;
+    btn.disabled = true;
+    btn.classList.add('busy');
     try {
       const res = await api('/api/torrents/cleanup', { method: 'POST' });
       toast(t(res.failed ? 'set_storage_partly' : 'set_storage_done', { size: fmtBytes(res.freed), n: res.failed }),
@@ -3577,9 +3578,45 @@
     } catch (err) {
       toast(errorText(err), 'error');
     } finally {
-      el.storageClean.classList.remove('busy');
-      renderStorage();
+      btn.classList.remove('busy');
+      btn.disabled = false;
     }
+  }
+  el.storageClean.addEventListener('click', async () => {
+    await cleanTorrents(el.storageClean, STORE.free);
+    renderStorage();
+  });
+  // The same, from the torrent row of the film card: the host deletes the films watched before
+  // without going to the folder; the size is asked again every 30 s at most.
+  const TOR = { free: 0, at: 0, asking: false };
+  async function askTorrentStore (force) {
+    if (!S.isHost || TOR.asking || (!force && Date.now() - TOR.at < 30000)) return;
+    TOR.asking = true;
+    TOR.at = Date.now();
+    try {
+      const s = await api('/api/torrents/storage');
+      TOR.free = Math.max(0, s.total - s.kept);
+    } catch {
+      TOR.free = 0;
+    } finally {
+      TOR.asking = false;
+    }
+    renderTorrentTools();
+  }
+  function renderTorrentTools () {
+    const on = S.isHost && !!S.torrent && !!S.media && S.media.source === 'torrent';
+    el.torrentTools.hidden = !on;
+    if (!on) return;
+    el.torrentClean.hidden = TOR.free <= 0;
+    el.torrentClean.textContent = t('torrent_clean', { size: fmtBytes(TOR.free) });
+    askTorrentStore(false);
+  }
+  el.torrentClean.addEventListener('click', async () => {
+    await cleanTorrents(el.torrentClean, TOR.free);
+    askTorrentStore(true);
+  });
+  el.torrentFolder.addEventListener('click', async () => {
+    try { await api('/api/torrents/folder', { method: 'POST' }); } catch (err) { toast(errorText(err), 'error'); }
   });
 
   el.newKeyBtn.addEventListener('click', async () => {
@@ -5316,6 +5353,7 @@
 
   function renderTorrentInfo () {
     const tor = S.torrent;
+    renderTorrentTools();
     if (!tor || !S.media || S.media.source !== 'torrent') { el.torrentInfo.replaceChildren(); return; }
     const text = document.createElement('div');
     text.textContent = t('torrent_stats', {

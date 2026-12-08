@@ -1936,6 +1936,17 @@ async def api_torrent_cleanup(request: Request):
         raise HTTPException(503, detail="helper_down") from exc
 
 
+@app.post("/api/torrents/folder")
+async def api_torrent_folder(request: Request):
+    """Open the download folder in the host's file manager (the torrent row of the film card)."""
+    require_local(request)
+    folder = cfg.torrent_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    if not await asyncio.to_thread(filepicker.open_folder, folder):
+        raise HTTPException(500, detail="folder_open_failed")
+    return {"ok": True}
+
+
 @app.post("/api/share/retry")
 async def api_share_retry(request: Request):
     require_local(request)

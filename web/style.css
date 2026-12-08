@@ -113,6 +113,8 @@ button.busy:disabled::before, .loading::before {
 .stage.mini .loader .spinner { width: 18px; height: 18px; }
 .stage.mini .loader-stats, .stage.mini .loader button { display: none; }
 .dl-bar { height: 4px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.tor-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tor-tools button { font-size: 12.5px; padding: 4px 10px; }
 .dl-bar i { display: block; height: 100%; background: var(--ok); transition: width .6s ease; }
 
 /* ---- controls ---- */

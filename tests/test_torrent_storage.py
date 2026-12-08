@@ -112,6 +112,23 @@ def test_only_the_host_cleans_up_and_the_film_playing_stays(monkeypatch):
     assert asked == {"storage": ["cd" * 20], "cleanup": ["cd" * 20]}
 
 
+def test_only_the_host_opens_the_download_folder(monkeypatch):
+    from server import filepicker
+    from server.main import cfg
+
+    opened = []
+    monkeypatch.setattr(filepicker, "open_folder", lambda path: opened.append(path) or True)
+    with TestClient(app, cookies={"cw_key": KEY}) as guest:
+        assert guest.post("/api/torrents/folder").status_code == 403
+    assert opened == []
+    with TestClient(app, base_url="http://localhost:8000", cookies={"cw_key": KEY}, client=("127.0.0.1", 5)) as host:
+        assert host.post("/api/torrents/folder").json() == {"ok": True}
+        assert opened == [cfg.torrent_dir] and cfg.torrent_dir.is_dir()
+        monkeypatch.setattr(filepicker, "open_folder", lambda path: False)
+        resp = host.post("/api/torrents/folder")
+        assert resp.status_code == 500 and resp.json()["detail"] == "folder_open_failed"
+
+
 def test_a_helper_that_is_not_running_says_so(monkeypatch):
     monkeypatch.setattr(ctl.helper, "base", f"http://127.0.0.1:{_free_port()}")
     with TestClient(app, base_url="http://localhost:8000", cookies={"cw_key": KEY}, client=("127.0.0.1", 5)) as host:
