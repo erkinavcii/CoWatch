@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from server import tailscale  # noqa: E402
+from server import tailscale, winjob  # noqa: E402
 from server.config import get_settings  # noqa: E402
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -84,6 +84,8 @@ class Launcher:
         self.share_note = "off"  # why there is no Share: off (plain http), missing, stopped
         self.friend_link: str | None = None
         self.local_link: str | None = None  # the room on this computer, for the tray to open
+        # The helper and Serve/Funnel die with us even when the window is just closed.
+        self.job = winjob.Job()
 
     def restart(self) -> None:
         self.restarting = True
@@ -110,6 +112,7 @@ class Launcher:
             return
         tailscale.stop(self.helper)
         self.helper, self.helper_key = start_helper(cfg), key
+        self.job.bind(self.helper)
 
     def start_share(self, cfg) -> None:
         """HTTPS for friends through Tailscale: browsers open the camera and microphone only on
@@ -136,7 +139,7 @@ class Launcher:
             print("! Tailscale çalışmıyor ya da oturum açılmamış: HTTPS linki yok.")
             return
         self.share = tailscale.Share(exe, cfg.connection, cfg.port, name)
-        if not self.share.start():
+        if not self.share.start(self.job):
             print(f"! 'tailscale {cfg.connection}' başlatılamadı (mesajı yukarıda): HTTPS linki yok.")
 
     def links(self, cfg, host: str) -> None:

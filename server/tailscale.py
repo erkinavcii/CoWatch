@@ -146,13 +146,16 @@ class Share:
     def link(self) -> str:
         return f"https://{self.dns}"
 
-    def start(self) -> bool:
-        """False if it stopped within two seconds (its message is in `lines`)."""
+    def start(self, job=None) -> bool:
+        """False if it stopped within two seconds (its message is in `lines`). `job` (a
+        winjob.Job) ends it with run.py, however run.py ends."""
         self.proc = subprocess.Popen(
             [self.exe, self.mode, f"http://127.0.0.1:{self.port}"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
         )
+        if job is not None:
+            job.bind(self.proc)
         threading.Thread(target=self._read, daemon=True).start()
         try:
             self.proc.wait(timeout=2)

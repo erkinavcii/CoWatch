@@ -71,7 +71,7 @@ copy .env.example .env      # isteğe bağlı, geliştiriciler için: ayarlar no
 
 Python paketleri proje içindeki `.venv` klasörüne kurulur. `npm` yerine `npm.cmd` yazmak, PowerShell'in script çalıştırma kısıtına takılmamak için. `py` komutu yoksa ilk satırda `python` yaz. macOS/Linux'ta: `pip install -r requirements.txt`, `cd torrent-helper && npm install && cd ..`, `python3 run.py`.
 
-Kaynak koddan çalıştırırken masaüstü kısayolu: `powershell -ExecutionPolicy Bypass -File tools\masaustu-kisayolu.ps1` masaüstüne bir "CoWatch" kısayolu koyar (bir kez yeterli). Kısayol `tools\cowatch-baslat.ps1`'i çalıştırır: Tailscale kapalıysa açar, sunucu çalışmıyorsa `run.py`'yi yeni bir pencerede başlatır ve odayı tarayıcıda açar. Portu `run.py` gibi ortam değişkeninden, `.env`'den ya da Ayarlar'dan okur.
+Kaynak koddan çalıştırırken masaüstü kısayolu: `powershell -ExecutionPolicy Bypass -File tools\masaustu-kisayolu.ps1` masaüstüne bir "CoWatch" kısayolu koyar (bir kez yeterli). Kısayol `tools\cowatch-baslat.ps1`'i çalıştırır: Tailscale kapalıysa açar, sunucu çalışmıyorsa `run.py`'yi yeni bir pencerede başlatır ve odayı tarayıcıda açar. Portu `run.py` gibi ortam değişkeninden, `.env`'den ya da Ayarlar'dan okur. Tarayıcı sekmesini kapatmak sunucuyu kapatmaz; o konsol penceresini kapatmak (ya da Ctrl+C) onu, torrent yardımcısını ve Tailscale linkini birlikte kapatır.
 
 `run.py` iki linki yazar:
 
