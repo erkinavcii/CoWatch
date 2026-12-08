@@ -28,12 +28,12 @@ def test_tailscale_status(monkeypatch):
     assert tailscale.status("tailscale")["state"] == "stopped"
     fake_status(monkeypatch, None)  # not JSON: the service is down
     assert tailscale.status("tailscale")["state"] == "stopped"
-    monkeypatch.setattr(tailscale, "exe", lambda: None)
+    monkeypatch.setattr(tailscale, "exe", lambda _custom="": None)
     assert tailscale.status()["state"] == "missing"
 
 
 def test_no_share_without_tailscale(monkeypatch):
-    monkeypatch.setattr(tailscale, "exe", lambda: None)
+    monkeypatch.setattr(tailscale, "exe", lambda _custom="": None)
     launcher = run.Launcher()
     launcher.start_share(get_settings())  # Serve by default
     assert launcher.share is None and launcher.share_state() == {"state": "missing"}
@@ -63,7 +63,7 @@ class FakeProc:
 
 def test_serve_or_funnel_runs_in_the_foreground(monkeypatch):
     FakeProc.started = []
-    monkeypatch.setattr(tailscale, "exe", lambda: "tailscale")
+    monkeypatch.setattr(tailscale, "exe", lambda _custom="": "tailscale")
     monkeypatch.setattr(tailscale, "dns_name", lambda _exe: "pc.tail1234.ts.net")
     monkeypatch.setattr(tailscale.subprocess, "Popen", FakeProc)
     cfg = dataclasses.replace(get_settings(), port=8123, tailscale_serve=True, tailscale_funnel=False)
@@ -128,6 +128,8 @@ def test_tailscale_found_in_the_default_windows_folder(monkeypatch, tmp_path):
     monkeypatch.setattr(tailscale.shutil, "which", lambda _name: None)
     monkeypatch.setattr(tailscale.os, "name", "nt")
     monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    for name in ("ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):  # this computer's real Tailscale
+        monkeypatch.delenv(name, raising=False)
     assert tailscale.exe() == str(exe)
     (exe.parent / "tailscale-ipn.exe").write_bytes(b"")
     assert tailscale.tray_app(str(exe)) == exe.parent / "tailscale-ipn.exe"

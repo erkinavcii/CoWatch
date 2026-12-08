@@ -126,6 +126,7 @@ DEFAULTS = {
     "aiApiKey": "",
     "aiModel": "",  # "": the provider's suggested model
     "aiTranslate": "trusted",  # who may start a translation: the host and co-hosts, or everyone
+    "tailscaleExe": "",  # "": found by itself (PATH, Program Files); the setup wizard's "Browse…"
 }
 ENV_NAMES = {
     "connection": ("TAILSCALE_SERVE", "TAILSCALE_FUNNEL"),
@@ -146,6 +147,7 @@ ENV_NAMES = {
     "aiApiKey": ("AI_API_KEY",),
     "aiModel": ("AI_MODEL",),
     "aiTranslate": ("AI_TRANSLATE",),
+    "tailscaleExe": ("TAILSCALE_EXE",),
 }
 # Funnel's relay passed about 7-8 Mbps to a viewer in our measurement: on "auto", heavier
 # files are converted so they play without stalling.
@@ -210,6 +212,7 @@ def saved_env(saved: dict) -> dict[str, str]:
         "AI_API_KEY": saved["aiApiKey"],
         "AI_MODEL": saved["aiModel"],
         "AI_TRANSLATE": saved["aiTranslate"],
+        "TAILSCALE_EXE": saved["tailscaleExe"],
     }
     if saved["quality"] == "original":
         env["MAX_COPY_KBPS"] = "0"
@@ -231,6 +234,7 @@ class Settings:
     port: int
     tailscale_serve: bool
     tailscale_funnel: bool  # the HTTPS link open to the whole internet, not only the tailnet
+    tailscale_exe: str  # "": tailscale.exe() looks for it
     data_dir: Path
     web_dir: Path
     access_key: str
@@ -379,6 +383,7 @@ def get_settings() -> Settings:
         port=_int(v, "PORT", 8000),
         tailscale_serve=_int(v, "TAILSCALE_SERVE", 1) != 0,
         tailscale_funnel=funnel,
+        tailscale_exe=_str(v, "TAILSCALE_EXE"),
         data_dir=data_dir,
         web_dir=ROOT / "web",
         access_key=_str(v, "ACCESS_KEY") or _persistent_key(data_dir),

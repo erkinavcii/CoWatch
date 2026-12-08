@@ -293,6 +293,52 @@ def check_camera(host: Page, guest: Page) -> None:
     assert big["width"] > small["width"] * 2, (big, small)
     guest.wait_for_timeout(800)
     assert guest.locator(".ripple").count() == 0, "a click on a tile poked"
+
+    # Its corner resizes it (the top left stays), a drag moves it; both are kept.
+    big_box = host.locator("#camBig")
+    b0 = big_box.bounding_box()
+    big_box.hover()
+    corner = host.locator("#camBigResize").bounding_box()
+    host.mouse.move(corner["x"] + corner["width"] / 2, corner["y"] + corner["height"] / 2)
+    host.mouse.down()
+    host.mouse.move(corner["x"] - 240, corner["y"] - 135, steps=8)
+    host.mouse.up()
+    b1 = big_box.bounding_box()
+    assert b1["width"] < b0["width"] - 150 and abs(b1["x"] - b0["x"]) < 3 and abs(b1["y"] - b0["y"]) < 3, (b0, b1)
+    assert abs(b1["width"] / b1["height"] - b0["width"] / b0["height"]) < 0.05, (b0, b1)
+    assert big_box.is_visible(), "the drag on its corner closed it"
+    host.mouse.move(b1["x"] + b1["width"] / 2, b1["y"] + b1["height"] / 2)
+    host.mouse.down()
+    host.mouse.move(b1["x"] + b1["width"] / 2 - 100, b1["y"] + b1["height"] / 2 + 50, steps=8)
+    host.mouse.up()
+    b2 = big_box.bounding_box()
+    assert abs(b2["x"] - (b1["x"] - 100)) < 4 and abs(b2["y"] - (b1["y"] + 50)) < 4, (b1, b2)
+    assert big_box.is_visible(), "a drag closed it"
+    stage = host.locator("#stage").bounding_box()
+    host.mouse.move(b2["x"] + 20, b2["y"] + 20)
+    host.mouse.down()
+    host.mouse.move(stage["x"] - 400, stage["y"] - 400, steps=6)  # far out: it stays whole on the stage
+    host.mouse.up()
+    b3 = big_box.bounding_box()
+    assert b3["x"] >= stage["x"] - 1 and b3["y"] >= stage["y"] - 1, (stage, b3)
+    assert host.evaluate("JSON.parse(localStorage.getItem('cowatch.prefs.v1')).camBox.h") < 0.5
+    host.locator("#camBigClose").click()
+    host.wait_for_selector("#camBig", state="hidden", timeout=3000)
+    tile.click()
+    host.wait_for_selector("#camBig", state="visible", timeout=3000)
+    b4 = big_box.bounding_box()
+    assert abs(b4["x"] - b3["x"]) < 3 and abs(b4["width"] - b3["width"]) < 3, (b3, b4)
+    host.click("#fsBtn")  # the same place, as shares of the bigger stage
+    host.wait_for_function("document.fullscreenElement && document.fullscreenElement.id === 'stage'", timeout=5000)
+    full = host.locator("#stage").bounding_box()
+    b5 = big_box.bounding_box()
+    assert abs(b5["height"] / full["height"] - b4["height"] / stage["height"]) < 0.02, (b4, b5)
+    host.evaluate("document.exitFullscreen()")
+    host.wait_for_function("!document.fullscreenElement")
+    guest.wait_for_timeout(500)
+    assert guest.locator(".ripple").count() == 0, "moving the camera poked"
+    ok("the large camera resizes by its corner and moves by a drag, kept on the stage and after closing")
+
     host.locator("#camBig").click()
     host.wait_for_selector("#camBig", state="hidden", timeout=3000)
     ok("a click on a camera shows it large, another click makes it small; no poke")

@@ -87,9 +87,11 @@
           </div>
         </div>
       </div>
-      <div class="cam-big" id="camBig" hidden data-i18n-title="cam_shrink">
+      <div class="cam-big" id="camBig" hidden data-i18n-title="cam_big_hint">
         <video autoplay playsinline muted></video>
         <span class="cam-name" id="camBigName"></span>
+        <button type="button" class="cam-big-close" id="camBigClose" data-i18n-title="cam_shrink">✕</button>
+        <span class="cam-big-resize" id="camBigResize" data-i18n-title="cam_resize"></span>
       </div>
       <div class="side left" id="sideLeft"></div>
       <div class="side right" id="sideRight">
@@ -211,7 +213,10 @@
         <div class="share-text">
           <div class="share-head">
             <h2 data-i18n="panel_share"></h2>
-            <button type="button" id="settingsBtn" class="ghost" data-i18n="settings_open"></button>
+            <span class="share-head-btns">
+              <button type="button" id="setupBtn" class="ghost" data-i18n="setup_open"></button>
+              <button type="button" id="settingsBtn" class="ghost" data-i18n="settings_open"></button>
+            </span>
           </div>
           <div class="ts-status" id="tsStatus">
             <span class="light" id="tsLight"></span>
@@ -534,6 +539,38 @@
         <button type="submit" id="settingsSave" class="primary" data-i18n="settings_save"></button>
       </div>
     </form>
+  </div>
+
+  <div class="overlay setup-overlay" id="setupOverlay" hidden>
+    <div class="setup-card" id="setupCard" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+      <div class="share-head">
+        <h2 id="setupTitle"></h2>
+        <button type="button" id="setupClose" class="ghost" data-i18n-title="setup_close">✕</button>
+      </div>
+      <div class="setup-progress">
+        <div class="setup-bar"><i id="setupBar"></i></div>
+        <ol class="setup-steps" id="setupSteps"></ol>
+      </div>
+      <div class="setup-body" id="setupBody"></div>
+      <div class="setup-actions">
+        <button type="button" id="setupBack" class="ghost" data-i18n="setup_back"></button>
+        <span class="grow"></span>
+        <button type="button" id="setupSkip" class="ghost" data-i18n="setup_skip"></button>
+        <button type="button" id="setupNext" class="primary"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tour" id="tour" hidden>
+    <svg class="tour-cursor" id="tourCursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 2l7.5 19 2.6-7.9L21 10.5z"/></svg>
+    <div class="tour-tip" id="tourTip" role="dialog" aria-live="polite">
+      <p id="tourText"></p>
+      <div class="tour-btns">
+        <span id="tourCount"></span>
+        <button type="button" id="tourEnd" class="ghost" data-i18n="tour_end"></button>
+        <button type="button" id="tourNext" class="primary" data-i18n="tour_next"></button>
+      </div>
+    </div>
   </div>
 
   <div class="peer-pop" id="peerPop" hidden>

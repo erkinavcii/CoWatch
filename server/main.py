@@ -33,7 +33,7 @@ from starlette.websockets import WebSocketState
 
 from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key, subtitle_lang
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
-from . import align, episodes, filepicker, library, netpanel, stremio, tailscale, translate, updates
+from . import align, episodes, filepicker, library, netpanel, onboarding, stremio, tailscale, translate, updates
 from .version import VERSION
 from .positions import PositionStore
 from .thumbs import ThumbMaker, ThumbStore
@@ -1661,6 +1661,16 @@ class SettingsBody(BaseModel):
     aiTranslate: Literal[CHOICES["aiTranslate"]] = "trusted"
 
 
+class SetupBody(BaseModel):
+    """One step of the setup wizard: only what it asks, the rest of the settings stays."""
+    connection: Optional[Literal[CHOICES["connection"]]] = None
+    tailscaleExe: Optional[str] = Field(None, max_length=500)
+    osApiKey: Optional[str] = Field(None, max_length=200)
+    osUsername: Optional[str] = Field(None, max_length=200)
+    osPassword: Optional[str] = Field(None, max_length=200)
+    done: Optional[bool] = None
+
+
 class AiBody(BaseModel):
     """The settings page's AI fields before saving: list the models, or try one line."""
     aiProvider: Literal[CHOICES["aiProvider"]]
@@ -1737,6 +1747,8 @@ async def api_settings_save(body: SettingsBody, request: Request):
         values["aiApiKey"] = saved["aiApiKey"]
     for key in locked_settings():  # .env wins anyway; keep what was saved for the day it goes
         values[key] = saved[key]
+    for key, value in saved.items():  # what this page does not show (the wizard's Tailscale path)
+        values.setdefault(key, value)
     save_saved(cfg.data_dir, values)
     port = cfg.port if "port" in locked_settings() else values["port"]
     return {"restart": restart_soon(), "localLink": local_link(port, cfg.access_key)}
@@ -1800,9 +1812,70 @@ async def api_share(request: Request):
         "localLink": local_link(cfg.port, cfg.access_key),
         "friendLink": launcher.friend_link if launcher is not None else None,
         "share": share,
-        "tailscale": await asyncio.to_thread(tailscale.status) if cfg.connection != "http" else None,
+        "tailscale": await asyncio.to_thread(tailscale.status, tailscale.exe(cfg.tailscale_exe))
+        if cfg.connection != "http" else None,
         "canRestart": launcher is not None,
+        "setupOpen": onboarding.should_open(cfg.data_dir, launcher is not None),
     }
+
+
+# ---- the first-run setup wizard (onboarding.py) -------------------------------------------------
+@app.get("/api/setup")
+async def api_setup(request: Request):
+    """Everything the wizard checks, asked again every few seconds while it is open: Tailscale
+    installed, running and logged in, the friends' link, the subtitle account, the add-ons."""
+    require_local(request)
+    saved = load_saved(cfg.data_dir)
+    installed = {url for url, _builtin in ctl.addons.urls()}
+    return {
+        "done": onboarding.is_done(cfg.data_dir),
+        "connection": cfg.connection,
+        "savedConnection": saved["connection"],
+        "locked": locked_settings(),
+        "canRestart": launcher is not None,
+        "tailscale": await asyncio.to_thread(tailscale.status, tailscale.exe(cfg.tailscale_exe)),
+        "tailscaleExe": tailscale.exe(cfg.tailscale_exe),
+        "downloadUrl": tailscale.download_url(),
+        "share": launcher.share_state() if launcher is not None else {"state": "unknown"},
+        "friendLink": launcher.friend_link if launcher is not None else None,
+        "localLink": local_link(cfg.port, cfg.access_key),
+        # what was saved, even before the restart that puts it to use
+        "os": {"apiKey": saved["osApiKey"] or cfg.os_api_key, "username": saved["osUsername"] or cfg.os_username,
+               "hasPassword": bool(saved["osPassword"] or cfg.os_password)},
+        "addons": [{**addon, "installed": addon["url"] in installed} for addon in onboarding.RECOMMENDED_ADDONS],
+        "builtinAddons": ctl.addons.builtin,
+    }
+
+
+@app.post("/api/setup")
+async def api_setup_save(body: SetupBody, request: Request):
+    """Saves one step. A changed setting restarts the server (as the settings page does);
+    `done` alone does not."""
+    require_local(request)
+    values = body.model_dump(exclude_none=True)
+    done = values.pop("done", None)
+    if "tailscaleExe" in values:
+        path = values["tailscaleExe"].strip()
+        if path and not await asyncio.to_thread(tailscale.valid_exe, path):
+            raise HTTPException(400, detail="tailscale_exe_invalid")
+        values["tailscaleExe"] = path
+    saved = load_saved(cfg.data_dir)
+    locked = set(locked_settings())
+    changed = {key: value for key, value in values.items() if key not in locked and saved[key] != value}
+    if changed:
+        save_saved(cfg.data_dir, {**saved, **changed})
+    onboarding.save_state(cfg.data_dir, bool(done))
+    restart = restart_soon() if changed else False
+    return {"saved": sorted(changed), "restart": restart}
+
+
+@app.post("/api/setup/pick-tailscale")
+async def api_setup_pick_tailscale(body: PickBody, request: Request):
+    require_local(request)
+    try:
+        return {"path": await asyncio.to_thread(filepicker.pick_program, body.title)}
+    except filepicker.PickerError as exc:
+        raise HTTPException(409 if exc.code == "picker_busy" else 501, detail=exc.code) from None
 
 
 # ---- the Funnel speed test (netpanel.py) ---------------------------------------------------------
@@ -1874,7 +1947,7 @@ async def api_share_retry(request: Request):
 @app.post("/api/tailscale/open")
 async def api_tailscale_open(request: Request):
     require_local(request)
-    if not await asyncio.to_thread(tailscale.open_app):
+    if not await asyncio.to_thread(tailscale.open_app, tailscale.exe(cfg.tailscale_exe)):
         raise HTTPException(501, detail="tailscale_open_failed")
     return {"ok": True}
 

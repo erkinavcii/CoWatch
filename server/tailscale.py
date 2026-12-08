@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Optional
@@ -19,16 +20,55 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 CONSENT_URL = re.compile(r"https://login\.tailscale\.com/\S+")
 DOWNLOAD_URL = "https://tailscale.com/download"
+EXE_NAMES = ("tailscale.exe", "tailscale")
 
 
-def exe() -> Optional[str]:
-    """On PATH, or where the Windows installer puts it: a console opened before Tailscale was
-    installed does not see the new PATH yet."""
+def candidates() -> list[Path]:
+    """Where the installers put it. A console (or a server) started before Tailscale was
+    installed does not see the new PATH yet, so these are looked at as well."""
+    if os.name == "nt":
+        roots = [os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramW6432", ""),
+                 os.environ.get("ProgramFiles(x86)", ""), os.environ.get("LOCALAPPDATA", "")]
+        return [Path(root) / "Tailscale" / "tailscale.exe" for root in roots if root]
+    if sys.platform == "darwin":
+        return [Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale"), Path("/usr/local/bin/tailscale"),
+                Path("/opt/homebrew/bin/tailscale")]
+    return [Path("/usr/bin/tailscale"), Path("/usr/local/bin/tailscale")]
+
+
+def exe(custom: str = "") -> Optional[str]:
+    """The path the host picked in the setup wizard (TAILSCALE_EXE), then PATH, then the
+    usual places."""
+    if custom and Path(custom).is_file():
+        return custom
     found = shutil.which("tailscale")
-    if found or os.name != "nt":
+    if found:
         return found
-    default = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
-    return str(default) if default.is_file() else None
+    for path in candidates():
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def download_url() -> str:
+    """Tailscale's download page for this computer's system."""
+    if os.name == "nt":
+        return DOWNLOAD_URL + "/windows"
+    return DOWNLOAD_URL + ("/mac" if sys.platform == "darwin" else "/linux")
+
+
+def valid_exe(path: str) -> bool:
+    """A program the host picked by hand: named like Tailscale's command line and answering
+    `version` (tailscale-ipn.exe, the tray app, does not)."""
+    target = Path(path)
+    if target.name.lower() not in EXE_NAMES or not target.is_file():
+        return False
+    try:
+        out = subprocess.run([str(target), "version"], capture_output=True, text=True, encoding="utf-8",
+                             timeout=10, creationflags=NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return out.returncode == 0 and bool(re.match(r"\d+\.\d+", out.stdout.strip()))
 
 
 def tray_app(exe_path: Optional[str]) -> Optional[Path]:
@@ -43,7 +83,7 @@ def status(exe_path: Optional[str] = None) -> dict:
     """missing · stopped (service down, turned off or stuck starting) · login · running."""
     exe_path = exe_path or exe()
     if not exe_path:
-        return {"state": "missing", "downloadUrl": DOWNLOAD_URL}
+        return {"state": "missing", "downloadUrl": download_url()}
     can_open = tray_app(exe_path) is not None
     try:
         out = subprocess.run([exe_path, "status", "--json"], capture_output=True, text=True,
@@ -76,8 +116,8 @@ def ip(exe_path: Optional[str]) -> Optional[str]:
     return out.splitlines()[0] if out else None
 
 
-def open_app() -> bool:
-    app = tray_app(exe())
+def open_app(exe_path: Optional[str] = None) -> bool:
+    app = tray_app(exe_path or exe())
     if app is None:
         return False
     try:

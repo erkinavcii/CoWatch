@@ -35,7 +35,13 @@ def pick_folder(title: str) -> Optional[str]:
     return _pick(title, folder=True)
 
 
-def _pick(title: str, folder: bool) -> Optional[str]:
+def pick_program(title: str) -> Optional[str]:
+    """Like pick_video, for tailscale.exe when the setup wizard cannot find it."""
+    types = [("Tailscale", "tailscale.exe"), ("*", "*.*")] if os.name == "nt" else [("*", "*")]
+    return _pick(title, folder=False, types=types)
+
+
+def _pick(title: str, folder: bool, types: Optional[list] = None) -> Optional[str]:
     global _last_dir
     if not _lock.acquire(blocking=False):
         raise PickerError("picker_busy")  # one is already open, maybe behind a window
@@ -56,7 +62,7 @@ def _pick(title: str, folder: bool) -> Optional[str]:
             if folder:
                 path = filedialog.askdirectory(parent=root, title=title[:100], initialdir=start, mustexist=True)
             else:
-                path = filedialog.askopenfilename(parent=root, title=title[:100], filetypes=VIDEO_TYPES,
+                path = filedialog.askopenfilename(parent=root, title=title[:100], filetypes=types or VIDEO_TYPES,
                                                   initialdir=start)
         finally:
             root.destroy()

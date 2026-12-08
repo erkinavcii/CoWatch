@@ -28,6 +28,7 @@
     drawCanvas: $('#drawCanvas'), cursors: $('#cursors'), toolbar: $('#toolbar'), penBtn: $('#penBtn'),
     colorBtn: $('#colorBtn'), palette: $('#palette'), clearBtn: $('#clearBtn'), sfxBtn: $('#sfxBtn'),
     eraserBtn: $('#eraserBtn'), eraserModes: $('#eraserModes'), camBig: $('#camBig'), camBigVideo: $('#camBig video'), camBigName: $('#camBigName'),
+    camBigClose: $('#camBigClose'), camBigResize: $('#camBigResize'),
     micBtn: $('#micBtn'), micMenuBtn: $('#micMenuBtn'), micMenu: $('#micMenu'), micDevice: $('#micDevice'),
     duckCheck: $('#duckCheck'), peerPop: $('#peerPop'), peerNet: $('#peerNet'),
     speedTestBtn: $('#speedTestBtn'), speedTestOut: $('#speedTestOut'), speedTestBox: $('#speedTestBox'), peerPopName: $('#peerPopName'), peerVol: $('#peerVol'),
@@ -88,7 +89,7 @@
     name: '', uiLang: detectUiLang(), primaryLang: '', secondaryLang: '',
     fontSize: 100, bottom: 8, searchLangs: '', volume: 1, muted: false, color: '', sfx: true,
     micDevice: '', duck: true, peerVolume: {}, micHintShown: false, camDevice: '', showSelf: true, showCams: true,
-    camCorner: 'tr', camsSmall: false, browseCatalog: '', chatDock: true, eraseWhole: false, screenQuality: 'auto',
+    camCorner: 'tr', camsSmall: false, camBox: null, browseCatalog: '', chatDock: true, eraseWhole: false, screenQuality: 'auto',
     align: {}, // each subtitle's own timing, by its id: {offset (ms), scale, used}
   };
   const prefs = (() => {
@@ -1124,7 +1125,7 @@
       return;
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts, not ours
-    if (!el.settingsOverlay.hidden) return; // its own keys: Escape closes it
+    if (!el.settingsOverlay.hidden || W.open) return; // their own keys: Escape closes them
     const tag = (e.target && e.target.tagName) || '';
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
     if (e.code === 'Space' || e.key === 'k') { e.preventDefault(); togglePlay(); }
@@ -2210,12 +2211,79 @@
     }
     for (const [id, t] of tiles) t.node.classList.toggle('big', id === camBig.id);
     if (!stream) return;
+    placeBig();
     el.camBig.classList.toggle('me', camBig.id === S.clientId);
     el.camBig.classList.toggle('speaking', tile.node.classList.contains('speaking'));
     el.camBig.style.setProperty('--c', tile.node.style.getPropertyValue('--c'));
     el.camBigName.textContent = tile.name.textContent;
   }
-  el.camBig.addEventListener('click', () => showBig(null));
+  el.camBig.addEventListener('click', (e) => {
+    if (performance.now() - bigDrag.endedAt < 300 || e.target === el.camBigResize) return; // the end of a drag
+    showBig(null);
+  });
+
+  // The large camera is a box of its own over the picture: dragged it moves, its bottom right
+  // corner resizes it. Kept as shares of the stage (prefs.camBox: centre x, y and height), so
+  // it keeps its place in fullscreen and in the small window; always whole inside the stage.
+  const BIG_MIN_H = 0.18;
+  const bigDrag = { on: null, endedAt: 0 };
+  function fitBox (box, r, aspect) {
+    const h = clamp(box.h, BIG_MIN_H, Math.min(1, r.width / aspect / r.height));
+    const w = (h * r.height * aspect) / r.width;
+    return { x: round4(clamp(box.x, w / 2, 1 - w / 2)), y: round4(clamp(box.y, h / 2, 1 - h / 2)), h: round4(h) };
+  }
+  function placeBig () {
+    const box = prefs.camBox;
+    const r = el.stage.getBoundingClientRect();
+    const ok = box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.h) && r.width && r.height;
+    el.camBig.classList.toggle('placed', !!ok);
+    if (!ok) { el.camBig.style.left = ''; el.camBig.style.top = ''; el.camBig.style.height = ''; return; }
+    const fit = fitBox(box, r, 16 / 9); // the box's own aspect-ratio
+    el.camBig.style.left = `${fit.x * 100}%`;
+    el.camBig.style.top = `${fit.y * 100}%`;
+    el.camBig.style.height = `${fit.h * 100}%`;
+  }
+  el.camBig.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target === el.camBigClose) return;
+    e.preventDefault();
+    e.stopPropagation(); // not a poke on the picture under it
+    bigDrag.on = {
+      id: e.pointerId, resize: e.target === el.camBigResize, x0: e.clientX, y0: e.clientY, moved: false,
+      r: el.stage.getBoundingClientRect(), b: el.camBig.getBoundingClientRect(),
+    };
+    el.camBig.setPointerCapture(e.pointerId);
+  });
+  el.camBig.addEventListener('pointermove', (e) => {
+    const d = bigDrag.on;
+    if (!d || e.pointerId !== d.id) return;
+    const dx = e.clientX - d.x0; const dy = e.clientY - d.y0;
+    if (!d.moved && Math.hypot(dx, dy) < 6) return; // a click, not a drag
+    d.moved = true;
+    el.camBig.classList.add('moving');
+    const { r, b } = d;
+    const aspect = b.width / b.height;
+    let box;
+    if (d.resize) { // the top left corner stays where it is
+      const h = clamp(Math.max(b.height + dy, (b.width + dx) / aspect), r.height * BIG_MIN_H, r.height);
+      box = { x: (b.left - r.left + (h * aspect) / 2) / r.width, y: (b.top - r.top + h / 2) / r.height, h: h / r.height };
+    } else {
+      box = { x: (b.left + b.width / 2 + dx - r.left) / r.width, y: (b.top + b.height / 2 + dy - r.top) / r.height, h: b.height / r.height };
+    }
+    prefs.camBox = fitBox(box, r, aspect);
+    placeBig();
+  });
+  function endBigDrag (e) {
+    const d = bigDrag.on;
+    if (!d || e.pointerId !== d.id) return;
+    bigDrag.on = null;
+    el.camBig.classList.remove('moving');
+    if (!d.moved) return;
+    bigDrag.endedAt = performance.now();
+    savePrefs();
+  }
+  el.camBig.addEventListener('pointerup', endBigDrag);
+  el.camBig.addEventListener('pointercancel', endBigDrag);
+  el.camBigClose.addEventListener('click', (e) => { e.stopPropagation(); showBig(null); });
 
   // The tiles sit in a corner of the picture, top right at first: dragged anywhere, they
   // settle in the nearest corner. On the right they share the side with the drawing toolbar.
@@ -2254,7 +2322,7 @@
     el.stage.classList.toggle('tools-row', row);
     if (row !== was && S.eraser) renderEraserModes();
   }
-  new ResizeObserver(() => { fitToolbar(); fitCams(); }).observe(el.stage);
+  new ResizeObserver(() => { fitToolbar(); fitCams(); if (camBig.id) placeBig(); }).observe(el.stage);
   el.camsSizeBtn.addEventListener('click', () => { prefs.camsSmall = !prefs.camsSmall; savePrefs(); placeCams(); });
 
   let camDrag = null; let dragEndedAt = 0;
@@ -3112,6 +3180,14 @@
     try { SH.data = await api('/api/share'); } catch { return; }
     renderShare();
     if (!el.settingsOverlay.hidden) renderSpeedTest();
+    // A fresh install opens the setup wizard once by itself; #setup opens it too.
+    if (!W.autoTried) {
+      W.autoTried = true;
+      if (SH.data.setupOpen || location.hash === '#setup') {
+        if (location.hash === '#setup') history.replaceState(null, '', location.pathname + location.search);
+        openSetup(0);
+      }
+    }
   }
   function startShare () {
     if (SH.timer) return;
@@ -4614,6 +4690,405 @@
     renderAlign(true);
   });
 
+  // ---------------------------------------------------------------- the setup wizard (host only)
+  // Opens by itself once on a fresh install (server: onboarding.py), and from the share card.
+  // Each step checks the real state every few seconds (/api/setup), so the host only follows
+  // it: install Tailscale, log in, the friends' link comes up, then the optional subtitle
+  // account and add-ons. At the end a cursor shows where things are on the page.
+  const W = {
+    open: false, step: 0, data: null, timer: null, busy: false, choice: null, waitSince: 0, waitFor: '',
+    restarting: false, os: null, addonsBusy: '', tourPending: false, autoNext: null,
+  };
+  const SETUP_STEPS = ['welcome', 'connection', 'tailscale', 'link', 'subtitles', 'addons', 'done'];
+  const wx = {
+    overlay: $('#setupOverlay'), title: $('#setupTitle'), bar: $('#setupBar'), steps: $('#setupSteps'),
+    body: $('#setupBody'), back: $('#setupBack'), skip: $('#setupSkip'), next: $('#setupNext'), close: $('#setupClose'),
+    open: $('#setupBtn'),
+  };
+  // A small DOM builder: text always goes in as text.
+  function h (tag, attrs = {}, ...kids) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else if (k in node && typeof v !== 'string') node[k] = v;
+      else node.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) node.append(kid);
+    return node;
+  }
+  const setupConn = () => W.choice || (W.data && W.data.savedConnection) || 'funnel';
+  const usesTailscale = () => setupConn() !== 'http';
+  function stepSkipped (name) {
+    return (name === 'tailscale' || name === 'link') && !usesTailscale();
+  }
+  const tsState = () => (W.data && W.data.tailscale ? W.data.tailscale.state : '');
+  const shareOk = () => !!(W.data && W.data.share && W.data.share.state === 'ok' && W.data.friendLink);
+  function stepDone (name) {
+    const d = W.data;
+    if (!d) return false;
+    if (name === 'tailscale') return tsState() === 'running';
+    if (name === 'link') return shareOk();
+    if (name === 'subtitles') return !!d.os.apiKey;
+    if (name === 'addons') return d.addons.every((a) => a.installed);
+    if (name === 'connection') return d.connection === setupConn();
+    return false;
+  }
+
+  async function openSetup (at = 0) {
+    if (!S.isHost) return;
+    W.open = true;
+    W.step = at;
+    W.choice = null;
+    W.os = null;
+    wx.overlay.hidden = false;
+    await loadSetup();
+    if (!W.timer) W.timer = setInterval(loadSetup, 2500);
+    renderSetup();
+    wx.next.focus({ preventScroll: true });
+  }
+  function closeSetup (finished) {
+    W.open = false;
+    wx.overlay.hidden = true;
+    clearInterval(W.timer); W.timer = null;
+    clearTimeout(W.autoNext);
+    api('/api/setup', { json: { done: true } }).catch(() => {});
+    if (finished) {
+      if (S.joined) setTimeout(startTour, 300);
+      else W.tourPending = true;
+    }
+  }
+  async function loadSetup () {
+    try {
+      W.data = await api('/api/setup');
+      W.restarting = false;
+    } catch { // the server is restarting: the page comes back by itself
+      W.restarting = true;
+    }
+    if (W.open) renderSetup(true);
+  }
+
+  function setupWait (text) {
+    if (W.waitFor !== text) { W.waitFor = text; W.waitSince = Date.now(); }
+    const node = h('div', { class: 'setup-wait' }, h('div', { class: 'stripe' }), h('span', { 'data-text': text }));
+    tickWait(node);
+    return node;
+  }
+  // The seconds waited, once a second; the step itself is drawn again only when something changed.
+  function tickWait (root = wx.body) {
+    const secs = Math.round((Date.now() - W.waitSince) / 1000);
+    for (const span of root.querySelectorAll('.setup-wait span[data-text]')) {
+      span.textContent = secs >= 3 ? `${span.dataset.text} · ${t('setup_waited', { s: secs })}` : span.dataset.text;
+    }
+  }
+  setInterval(() => { if (W.open) tickWait(); }, 1000);
+  const okLine = (text, extra) => h('div', { class: 'setup-check ok' }, h('span', { class: 'big-ok' }, '✓'), h('span', {}, text), extra);
+  const extLink = (text, href, primary) => h('a', { class: primary ? 'button primary' : 'button', href, target: '_blank', rel: 'noopener' }, text);
+  const isWindows = /Windows/.test(navigator.userAgent);
+
+  // The Windows tray, drawn: the arrow, Tailscale's icon, its menu, "Log in…".
+  function trayDemo () {
+    return h('div', { class: 'ts-demo', 'aria-hidden': 'true' },
+      h('div', { class: 'taskbar' }, h('span', { class: 'chev' }, '⌃'), h('span', { class: 'clock' }, '21:30')),
+      h('div', { class: 'flyout' }, h('i'), h('i', { class: 'ts' }, 'TS'), h('i')),
+      h('div', { class: 'menu' }, h('div', {}, 'Tailscale'), h('div', { class: 'login' }, 'Log in…'), h('div', {}, 'Exit')),
+      (() => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'demo-cursor'); svg.innerHTML = '<path d="M3 2l7.5 19 2.6-7.9L21 10.5z"/>'; return svg; })());
+  }
+
+  function viewWelcome () {
+    const select = h('select', { onchange: () => { prefs.uiLang = select.value; savePrefs(); applyI18n(); } },
+      Object.entries(UI_LANGS).map(([code, name]) => h('option', { value: code, selected: code === prefs.uiLang }, name)));
+    return [h('h3', {}, t('setup_welcome_title')), h('p', {}, t('setup_welcome_text')),
+      h('label', { class: 'field' }, h('span', {}, t('join_lang')), select),
+      h('ol', { class: 'hint' }, ['setup_welcome_1', 'setup_welcome_2', 'setup_welcome_3'].map((k) => h('li', {}, t(k))))];
+  }
+  function viewConnection () {
+    const d = W.data;
+    const locked = d.locked.includes('connection');
+    const opt = (value, tag) => h('label', { class: 'setup-choice' },
+      h('input', { type: 'radio', name: 'setupConn', value, checked: setupConn() === value, disabled: locked,
+        onchange: () => { W.choice = value; renderSetup(); } }),
+      h('span', {}, h('b', {}, t(`conn_${value}`)), tag ? h('i', { class: 'tag' }, t('setup_recommended')) : null, h('small', {}, t(`conn_${value}_hint`))));
+    return [h('h3', {}, t('setup_conn_title')), h('p', {}, t('setup_conn_text')),
+      opt('funnel', true), opt('serve'), opt('http'),
+      locked ? h('p', { class: 'hint warn' }, t('setup_locked')) : null,
+      d.connection !== setupConn() && !W.restarting ? h('p', { class: 'hint' }, t('setup_conn_restart')) : null];
+  }
+  function viewTailscale () {
+    const d = W.data;
+    const ts = d.tailscale || {};
+    const out = [h('h3', {}, t('setup_ts_title'))];
+    if (ts.state === 'running') {
+      out.push(okLine(t('setup_ts_running', { name: ts.dnsName || '' })));
+      return out;
+    }
+    if (ts.state === 'missing') {
+      const path = h('input', { placeholder: 'C:\\Program Files\\Tailscale\\tailscale.exe', spellcheck: 'false', autocomplete: 'off' });
+      const use = async (value) => {
+        try {
+          const res = await api('/api/setup', { json: { tailscaleExe: value } });
+          toast(t(res.restart ? 'restarting' : 'settings_saved_manual'), 'info', res.restart ? 4500 : 9000);
+          W.restarting = res.restart;
+        } catch (err) { toast(errorText(err), 'error'); }
+      };
+      out.push(h('p', {}, t('setup_ts_why')),
+        h('ol', {}, h('li', {}, t('setup_ts_dl_1'), ' ', extLink(t('setup_ts_dl_button'), d.downloadUrl, true)),
+          h('li', {}, t(isWindows ? 'setup_ts_dl_2_win' : 'setup_ts_dl_2')), h('li', {}, t('setup_ts_dl_3'))),
+        setupWait(t('setup_ts_wait_install')),
+        h('details', { class: 'advanced' }, h('summary', {}, t('setup_ts_elsewhere')),
+          h('div', { class: 'inline-form' }, path,
+            h('button', { type: 'button', onclick: async () => {
+              try {
+                const res = await api('/api/setup/pick-tailscale', { json: { title: t('setup_ts_pick_title') } });
+                if (res.path) { path.value = res.path; use(res.path); }
+              } catch (err) { toast(errorText(err), 'error'); }
+            } }, t('pick_file')),
+            h('button', { type: 'button', onclick: () => path.value.trim() && use(path.value.trim()) }, t('setup_use')))));
+      return out;
+    }
+    if (ts.state === 'stopped') {
+      out.push(h('p', {}, t('ts_stopped')), h('p', { class: 'hint' }, t('ts_stopped_hint')),
+        ts.canOpen ? h('div', { class: 'setup-row' }, h('button', { type: 'button', class: 'primary', onclick: openTailscale }, t('ts_open'))) : null,
+        setupWait(t('setup_ts_wait_start')));
+      return out;
+    }
+    // login: the link Tailscale gives, or its menu
+    out.push(h('p', {}, t('setup_ts_login')));
+    if (ts.authUrl) out.push(h('div', { class: 'setup-row' }, extLink(t('ts_login_link'), ts.authUrl, true)));
+    else {
+      if (ts.canOpen) out.push(h('div', { class: 'setup-row' }, h('button', { type: 'button', class: 'primary', onclick: openTailscale }, t('ts_open'))));
+      if (isWindows) out.push(h('p', { class: 'hint' }, t('setup_ts_tray')), trayDemo());
+      else out.push(h('p', { class: 'hint' }, t('setup_ts_menu')));
+    }
+    out.push(h('p', { class: 'hint' }, t('setup_ts_account')), setupWait(t('setup_ts_wait_login')));
+    return out;
+  }
+  async function openTailscale () {
+    try { await api('/api/tailscale/open', { method: 'POST' }); toast(t('ts_opening')); } catch (err) { toast(errorText(err), 'error'); }
+  }
+  function viewLink () {
+    const d = W.data;
+    const share = d.share || {};
+    const funnel = d.connection === 'funnel';
+    const out = [h('h3', {}, t('setup_link_title'))];
+    if (tsState() !== 'running') {
+      out.push(h('p', {}, t('setup_link_needs_ts')));
+      return out;
+    }
+    if (shareOk()) {
+      out.push(okLine(t(funnel ? 'share_ok_funnel' : 'share_ok_serve')),
+        h('div', { class: 'inline-form' }, h('input', { readonly: true, value: d.friendLink, spellcheck: 'false' }),
+          h('button', { type: 'button', class: 'primary', onclick: () => el.copyLink.click() }, t('share_copy'))),
+        h('p', { class: 'hint' }, t(`share_hint_${d.connection}`)));
+      return out;
+    }
+    if (share.state === 'consent') {
+      out.push(h('p', {}, t(funnel ? 'share_consent_funnel' : 'share_consent_serve')),
+        h('div', { class: 'setup-row' }, extLink(t('share_consent_link'), share.url, true)),
+        h('p', { class: 'hint' }, t('share_consent_hint')), setupWait(t('setup_link_wait')));
+      return out;
+    }
+    if (share.state === 'failed') out.push(h('p', { class: 'hint warn' }, t('share_failed'), ' ', (share.lines || []).join(' · ')));
+    else out.push(h('p', {}, t('setup_link_start')));
+    if (d.canRestart) {
+      out.push(h('div', { class: 'setup-row' }, h('button', { type: 'button', class: 'primary', onclick: async () => {
+        try { await api('/api/share/retry', { method: 'POST' }); W.restarting = true; toast(t('restarting')); } catch (err) { toast(errorText(err), 'error'); }
+      } }, t('setup_link_button'))));
+      if (W.restarting) out.push(setupWait(t('setup_link_wait')));
+    } else out.push(h('p', { class: 'hint' }, t('setup_manual_restart')));
+    return out;
+  }
+  function viewSubtitles () {
+    const d = W.data;
+    if (!W.os) W.os = { apiKey: d.os.apiKey, username: d.os.username, password: '' };
+    const locked = d.locked.includes('osApiKey');
+    const field = (key, label, type = 'text') => h('label', { class: 'field' }, h('span', {}, t(label)),
+      h('input', { type, value: W.os[key], disabled: locked, autocomplete: type === 'password' ? 'new-password' : 'off', spellcheck: 'false',
+        placeholder: key === 'password' && d.os.hasPassword ? t('os_password_saved') : '', oninput: (e) => { W.os[key] = e.target.value; } }));
+    return [h('h3', {}, t('setup_os_title')), h('p', {}, t('setup_os_text')),
+      d.os.apiKey ? okLine(t('setup_os_ready')) : null,
+      h('ol', { class: 'hint' },
+        h('li', {}, t('os_step1'), ' ', h('a', { href: 'https://www.opensubtitles.com', target: '_blank', rel: 'noopener' }, 'opensubtitles.com')),
+        h('li', {}, t('os_step2'), ' ', h('a', { href: 'https://www.opensubtitles.com/consumers', target: '_blank', rel: 'noopener' }, 'opensubtitles.com/consumers')),
+        h('li', {}, t('os_step3'))),
+      field('apiKey', 'os_api_key'),
+      h('div', { class: 'grid2' }, field('username', 'os_username'), field('password', 'os_password', 'password')),
+      locked ? h('p', { class: 'hint warn' }, t('setup_locked')) : null];
+  }
+  async function addSetupAddon (url) {
+    W.addonsBusy = url;
+    renderSetup();
+    try {
+      await api('/api/addons', { json: { url } });
+      await loadAddons();
+      loadCatalog(true);
+      await loadSetup();
+    } catch (err) { toast(errorText(err), 'error'); }
+    W.addonsBusy = '';
+    renderSetup();
+  }
+  function viewAddons () {
+    const d = W.data;
+    const rows = [];
+    if (d.builtinAddons) {
+      rows.push(h('div', { class: 'setup-addon' }, h('span', {}, h('b', {}, 'Cinemeta'), h('small', {}, t('setup_addon_cinemeta'))), h('span', { class: 'ready' }, t('setup_addon_builtin'))));
+      rows.push(h('div', { class: 'setup-addon' }, h('span', {}, h('b', {}, 'Public Domain Movies'), h('small', {}, t('setup_addon_pd'))), h('span', { class: 'ready' }, t('setup_addon_builtin'))));
+    }
+    for (const a of d.addons) {
+      const busy = W.addonsBusy === a.url;
+      rows.push(h('div', { class: 'setup-addon' },
+        h('span', {}, h('b', {}, t(`setup_addon_${a.id}_name`)), h('small', {}, t(`setup_addon_${a.id}`))),
+        a.installed ? h('span', { class: 'ready' }, t('setup_addon_added'))
+          : h('button', { type: 'button', class: busy ? 'busy' : '', disabled: busy, onclick: () => addSetupAddon(a.url) }, t('setup_addon_add'))));
+    }
+    return [h('h3', {}, t('setup_addons_title')), h('p', {}, t('setup_addons_text')), ...rows,
+      h('p', { class: 'hint' }, t('setup_addons_legal')),
+      h('div', { class: 'setup-row' }, h('button', { type: 'button', class: 'ghost', onclick: () => el.addonsStremio.click() }, t('addons_stremio'))),
+      h('p', { class: 'hint' }, t('setup_addons_more'))];
+  }
+  function viewDone () {
+    const line = (ok, text) => h('li', { class: ok ? '' : 'no' }, h('b', {}, ok ? '✓' : '–'), text);
+    const d = W.data;
+    return [h('h3', {}, t('setup_done_title')),
+      h('ul', { class: 'setup-summary' },
+        usesTailscale() ? line(tsState() === 'running', t('setup_sum_ts')) : null,
+        line(shareOk() || !usesTailscale(), usesTailscale() ? t('setup_sum_link') : t('share_http')),
+        line(!!d.os.apiKey, t('setup_sum_os')),
+        line(d.addons.every((a) => a.installed), t('setup_sum_addons'))),
+      h('p', {}, t('setup_done_text'))];
+  }
+  const SETUP_VIEWS = { welcome: viewWelcome, connection: viewConnection, tailscale: viewTailscale, link: viewLink, subtitles: viewSubtitles, addons: viewAddons, done: viewDone };
+
+  function renderSetup (fromPoll) {
+    if (!W.open) return;
+    const name = SETUP_STEPS[W.step];
+    // a poll redraws the step; not while the host is typing in it
+    if (fromPoll && wx.body.contains(document.activeElement) && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+    // a poll that brings nothing new leaves the step as it is (the drawn tray keeps moving)
+    const sig = JSON.stringify([W.step, W.data, W.restarting, W.busy, W.addonsBusy, W.choice, prefs.uiLang]);
+    if (fromPoll && sig === W.sig) return;
+    W.sig = sig;
+    wx.title.textContent = t('setup_title');
+    wx.steps.replaceChildren(...SETUP_STEPS.map((s, i) => h('li', {
+      class: [i === W.step ? 'now' : '', i < W.step && !stepSkipped(s) ? 'done' : '', stepSkipped(s) ? 'skipped' : ''].join(' ').trim(),
+      'data-n': String(i + 1),
+    }, h('span', {}, t(`setup_step_${s}`)))));
+    wx.bar.style.width = `${Math.round((W.step / (SETUP_STEPS.length - 1)) * 100)}%`;
+    if (!W.data) { wx.body.replaceChildren(setupWait(t('setup_loading'))); return; }
+    const parts = W.restarting && name !== 'link' ? [setupWait(t('setup_restarting'))] : SETUP_VIEWS[name]();
+    wx.body.replaceChildren(...parts.filter(Boolean));
+    wx.back.hidden = W.step === 0;
+    const optional = name === 'subtitles' || name === 'addons' || ((name === 'tailscale' || name === 'link') && !stepDone(name));
+    wx.skip.hidden = !optional;
+    wx.next.textContent = t(name === 'done' ? 'setup_finish' : name === 'welcome' ? 'setup_start' : 'setup_next');
+    wx.next.disabled = W.busy || ((name === 'tailscale' || name === 'link') && !stepDone(name));
+    // a check that just passed goes on by itself
+    if (fromPoll && (name === 'tailscale' || name === 'link') && stepDone(name) && !W.autoNext) {
+      W.autoNext = setTimeout(() => { W.autoNext = null; if (SETUP_STEPS[W.step] === name) goSetup(1); }, 1500);
+    }
+  }
+  function goSetup (dir) {
+    let i = W.step + dir;
+    while (i > 0 && i < SETUP_STEPS.length - 1 && stepSkipped(SETUP_STEPS[i])) i += dir;
+    W.step = clamp(i, 0, SETUP_STEPS.length - 1);
+    W.waitFor = '';
+    clearTimeout(W.autoNext); W.autoNext = null;
+    renderSetup();
+    wx.body.scrollIntoView({ block: 'nearest' });
+  }
+  async function setupNext () {
+    const name = SETUP_STEPS[W.step];
+    if (name === 'done') { closeSetup(true); return; }
+    const d = W.data;
+    let save = null;
+    if (name === 'connection' && d && setupConn() !== d.savedConnection && !d.locked.includes('connection')) save = { connection: setupConn() };
+    if (name === 'subtitles' && W.os && d) {
+      const s = {};
+      if (W.os.apiKey.trim() !== d.os.apiKey) s.osApiKey = W.os.apiKey.trim();
+      if (W.os.username.trim() !== d.os.username) s.osUsername = W.os.username.trim();
+      if (W.os.password) s.osPassword = W.os.password;
+      if (Object.keys(s).length) save = s;
+    }
+    if (save) {
+      W.busy = true; wx.next.classList.add('busy'); renderSetup();
+      try {
+        const res = await api('/api/setup', { json: save });
+        if (res.restart) { W.restarting = true; toast(t('restarting')); } else if (res.saved.length) toast(t('settings_saved_manual'), 'info', 9000);
+        if (name === 'subtitles') W.os = null;
+        if (!res.restart) await loadSetup(); // what was saved shows at once
+      } catch (err) {
+        toast(errorText(err), 'error');
+        W.busy = false; wx.next.classList.remove('busy'); renderSetup();
+        return;
+      }
+      W.busy = false; wx.next.classList.remove('busy');
+    }
+    goSetup(1);
+  }
+  wx.next.addEventListener('click', setupNext);
+  wx.back.addEventListener('click', () => goSetup(-1));
+  wx.skip.addEventListener('click', () => goSetup(1));
+  wx.close.addEventListener('click', () => closeSetup(false));
+  wx.open.addEventListener('click', () => openSetup(0));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && W.open && tourEl.root.hidden) closeSetup(false); });
+
+  // ---- the tour: a cursor goes to each place and says what it is
+  const TOUR = { i: 0, list: [], hl: null };
+  const tourEl = { root: $('#tour'), cursor: $('#tourCursor'), tip: $('#tourTip'), text: $('#tourText'), count: $('#tourCount'), next: $('#tourNext'), end: $('#tourEnd') };
+  function tourStops () {
+    return [
+      ['#friendRow:not([hidden]) #friendLink', 'tour_link'],
+      ['#setupBtn', 'tour_setup'],
+      ['#settingsBtn', 'tour_settings'],
+      ['#browseCard', 'tour_browse'],
+      ['#mediaCard', 'tour_film'],
+      ['#subsCard', 'tour_subs'],
+      ['#stage', 'tour_stage'],
+    ].map(([sel, key]) => ({ node: $(sel), key })).filter((s) => s.node && s.node.offsetParent !== null);
+  }
+  function startTour () {
+    W.tourPending = false;
+    TOUR.list = tourStops();
+    TOUR.i = 0;
+    if (!TOUR.list.length) return;
+    tourEl.root.hidden = false;
+    tourEl.cursor.style.left = `${innerWidth / 2}px`; tourEl.cursor.style.top = `${innerHeight / 2}px`;
+    showTourStop();
+  }
+  function endTour () {
+    tourEl.root.hidden = true;
+    if (TOUR.hl) TOUR.hl.classList.remove('tour-hl');
+    TOUR.hl = null;
+  }
+  function showTourStop () {
+    const stop = TOUR.list[TOUR.i];
+    if (!stop) { endTour(); return; }
+    if (TOUR.hl) TOUR.hl.classList.remove('tour-hl');
+    stop.node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    tourEl.text.textContent = t(stop.key);
+    tourEl.count.textContent = `${TOUR.i + 1} / ${TOUR.list.length}`;
+    tourEl.next.textContent = t(TOUR.i === TOUR.list.length - 1 ? 'tour_done' : 'tour_next');
+    setTimeout(() => { // after the smooth scroll
+      const r = stop.node.getBoundingClientRect();
+      const x = clamp(r.left + Math.min(r.width / 2, 60), 8, innerWidth - 30);
+      const y = clamp(r.top + Math.min(r.height / 2, 24), 8, innerHeight - 30);
+      tourEl.cursor.style.left = `${x}px`; tourEl.cursor.style.top = `${y}px`;
+      const tipW = tourEl.tip.offsetWidth || 300; const tipH = tourEl.tip.offsetHeight || 110;
+      const below = y + 34 + tipH < innerHeight;
+      tourEl.tip.style.left = `${clamp(x - 20, 12, innerWidth - tipW - 12)}px`;
+      tourEl.tip.style.top = `${below ? y + 34 : Math.max(12, y - tipH - 14)}px`;
+      setTimeout(() => {
+        stop.node.classList.add('tour-hl');
+        TOUR.hl = stop.node;
+        tourEl.cursor.classList.remove('click'); void tourEl.cursor.offsetWidth; tourEl.cursor.classList.add('click');
+      }, 900);
+    }, 450);
+  }
+  tourEl.next.addEventListener('click', () => { TOUR.i += 1; showTourStop(); });
+  tourEl.end.addEventListener('click', endTour);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !tourEl.root.hidden) endTour(); });
+
   // ---------------------------------------------------------------- join
   el.nameInput.value = prefs.name;
   renderLook();
@@ -4625,6 +5100,7 @@
     S.joined = true;
     el.joinOverlay.hidden = true;
     phoneSync();
+    if (W.tourPending) setTimeout(startTour, 600); // the wizard ended before joining
     if (S.kicked) { // removed by the host earlier: this is a new connection
       S.kicked = false;
       el.joinNotice.hidden = true;
@@ -4676,6 +5152,7 @@
     renderToolbar(); renderVoice(); renderCams(); renderCatalogs(); renderAddons(); renderShare();
     if (ST.list.length) { renderStreamTools(); renderStreams(); }
     renderAi();
+    renderSetup();
     if (AS.list.length) renderAddonSubs();
     el.uiLang.value = prefs.uiLang;
     el.joinLang.value = prefs.uiLang;

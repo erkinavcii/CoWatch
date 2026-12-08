@@ -131,7 +131,7 @@ def test_saving_restarts_through_the_launcher(data, monkeypatch):
             return {"state": "consent", "mode": "funnel", "url": "https://login.tailscale.com/f/funnel?node=1"}
 
     monkeypatch.setattr(main, "launcher", FakeLauncher())
-    monkeypatch.setattr(main.tailscale, "status", lambda: {"state": "running", "dnsName": "pc.tail1234.ts.net"})
+    monkeypatch.setattr(main.tailscale, "status", lambda _exe=None: {"state": "running", "dnsName": "pc.tail1234.ts.net"})
     with TestClient(app, **HOST) as host:
         share = host.get("/api/share").json()
         assert share["friendLink"] == FakeLauncher.friend_link

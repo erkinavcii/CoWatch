@@ -125,7 +125,7 @@ class Launcher:
         if cfg.connection == "http":
             self.share_note = "off"
             return
-        exe = tailscale.exe()
+        exe = tailscale.exe(cfg.tailscale_exe)
         if not exe:
             self.share_note = "missing"
             print("! Tailscale kurulu değil: HTTPS linki yok.")
@@ -154,7 +154,7 @@ class Launcher:
             else:
                 print("  (Serve: arkadaşının cihazında Tailscale olmalı. Kurmadan girsin istersen Ayarlar'dan Funnel'ı seç.)")
         elif host not in LOOPBACK:
-            ts = tailscale.ip(tailscale.exe())
+            ts = tailscale.ip(tailscale.exe(cfg.tailscale_exe))
             lan = lan_ip()
             if ts:
                 self.friend_link = f"http://{ts}:{cfg.port}/?k={key}"
