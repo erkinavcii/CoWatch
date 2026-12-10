@@ -2228,10 +2228,17 @@
   // it keeps its place in fullscreen and in the small window; always whole inside the stage.
   const BIG_MIN_H = 0.18;
   const bigDrag = { on: null, endedAt: 0 };
+  // The control bar's strip at the bottom stays clear: the bar is drawn over the camera, so a
+  // corner under it went to the fullscreen button instead of resizing (and the box could not
+  // be made smaller again).
+  function bigFree (r) {
+    return clamp(1 - (el.controls.offsetHeight || 0) / r.height, 0.4, 1);
+  }
   function fitBox (box, r, aspect) {
-    const h = clamp(box.h, BIG_MIN_H, Math.min(1, r.width / aspect / r.height));
+    const free = bigFree(r);
+    const h = clamp(box.h, BIG_MIN_H, Math.min(free, r.width / aspect / r.height));
     const w = (h * r.height * aspect) / r.width;
-    return { x: round4(clamp(box.x, w / 2, 1 - w / 2)), y: round4(clamp(box.y, h / 2, 1 - h / 2)), h: round4(h) };
+    return { x: round4(clamp(box.x, w / 2, 1 - w / 2)), y: round4(clamp(box.y, h / 2, free - h / 2)), h: round4(h) };
   }
   function placeBig () {
     const box = prefs.camBox;
@@ -2265,7 +2272,8 @@
     const aspect = b.width / b.height;
     let box;
     if (d.resize) { // the top left corner stays where it is
-      const h = clamp(Math.max(b.height + dy, (b.width + dx) / aspect), r.height * BIG_MIN_H, r.height);
+      const room = r.height * bigFree(r) - (b.top - r.top); // down to the control bar, no further
+      const h = clamp(Math.max(b.height + dy, (b.width + dx) / aspect), r.height * BIG_MIN_H, Math.max(room, r.height * BIG_MIN_H));
       box = { x: (b.left - r.left + (h * aspect) / 2) / r.width, y: (b.top - r.top + h / 2) / r.height, h: h / r.height };
     } else {
       box = { x: (b.left + b.width / 2 + dx - r.left) / r.width, y: (b.top + b.height / 2 + dy - r.top) / r.height, h: b.height / r.height };

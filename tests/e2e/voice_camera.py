@@ -333,11 +333,32 @@ def check_camera(host: Page, guest: Page) -> None:
     full = host.locator("#stage").bounding_box()
     b5 = big_box.bounding_box()
     assert abs(b5["height"] / full["height"] - b4["height"] / stage["height"]) < 0.02, (b4, b5)
+    # Dragged into the bottom right corner in fullscreen it stops above the control bar, so its
+    # own corner is not under the fullscreen button and still makes it smaller.
+    host.mouse.move(b5["x"] + 20, b5["y"] + 20)
+    host.mouse.down()
+    host.mouse.move(full["x"] + full["width"] + 400, full["y"] + full["height"] + 400, steps=8)
+    host.mouse.up()
+    b6 = big_box.bounding_box()
+    bar = host.locator("#controls").bounding_box()
+    assert b6["y"] + b6["height"] <= bar["y"] + 1 and b6["x"] + b6["width"] >= full["x"] + full["width"] - 2, (b6, bar)
+    big_box.hover()
+    corner = host.locator("#camBigResize").bounding_box()
+    cx, cy = corner["x"] + corner["width"] / 2, corner["y"] + corner["height"] / 2
+    assert host.evaluate(f"document.elementFromPoint({cx}, {cy}).id") == "camBigResize"
+    host.mouse.move(cx, cy)
+    host.mouse.down()
+    host.mouse.move(cx - 200, cy - 112, steps=8)
+    host.mouse.up()
+    b7 = big_box.bounding_box()
+    assert b7["width"] < b6["width"] - 120, (b6, b7)
+    assert host.evaluate("document.fullscreenElement && document.fullscreenElement.id") == "stage"
     host.evaluate("document.exitFullscreen()")
     host.wait_for_function("!document.fullscreenElement")
     guest.wait_for_timeout(500)
     assert guest.locator(".ripple").count() == 0, "moving the camera poked"
-    ok("the large camera resizes by its corner and moves by a drag, kept on the stage and after closing")
+    ok("the large camera resizes by its corner and moves by a drag, kept on the stage and after closing; "
+       "in fullscreen it stays above the control bar and its corner still makes it smaller")
 
     host.locator("#camBig").click()
     host.wait_for_selector("#camBig", state="hidden", timeout=3000)
