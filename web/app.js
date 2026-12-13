@@ -124,7 +124,7 @@
     room: { playing: false, position: 0, updatedAt: 0, rate: 1, loading: false, waiting: [], seq: 0 },
     media: null, progress: null, members: [], tracks: [], cues: new Map(), osEnabled: false, opening: false,
     joined: false, hls: null, streamId: null, primary: '', secondary: '',
-    bufferingSent: false, waitTimer: null, loadStartedAt: 0, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
+    bufferingSent: false, waitTimer: null, loadStartedAt: 0, noDataSince: 0, noDataSent: null, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
     torrent: null, downloadThrottled: false,
     palette: ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#cc5de8', '#ff922b', '#22b8cf', '#f06595'],
     penMode: false, eraser: false, iceServers: [], hevcFailed: false, hevcStreamFailed: null, sentHevc: null,
@@ -583,8 +583,27 @@
     if (video.playbackRate !== rate) video.playbackRate = rate;
   }
 
+  // ---- the first part has not arrived yet
+  // A video with nothing yet (readyState 0) stays paused, so it never fires `waiting`, and the
+  // room ran on without this viewer, who looked at a black page until the first part came (on a
+  // slow link more than a minute; playback.log, 12 December). After NO_DATA_WAIT_MS with the room
+  // running it reports buffering like any stall, once per stream: the room waits where it is and
+  // goes on when this viewer has resumeAhead() in hand (maybeResume in syncTick).
+  const NO_DATA_WAIT_MS = 3000;
+  function noteNoData () {
+    if (!roomRunning() || S.bufferingSent || S.noDataSent === S.loadStartedAt) { S.noDataSince = 0; return; }
+    const now = performance.now();
+    if (!S.noDataSince) { S.noDataSince = now; return; }
+    if (now - S.noDataSince < NO_DATA_WAIT_MS) return;
+    S.noDataSince = 0;
+    S.noDataSent = S.loadStartedAt;
+    reportBuffering(true);
+  }
+
   function syncTick () {
-    if (!S.joined || !S.media || !S.streamId || video.readyState < 1) return;
+    if (!S.joined || !S.media || !S.streamId) return;
+    if (video.readyState < 1) { noteNoData(); return; }
+    S.noDataSince = 0;
     const running = roomRunning();
     const expected = expectedPosition();
     const drift = filmTime() - expected;
@@ -641,8 +660,10 @@
   function reportBuffering (value) {
     if (value) noteStall();
     S.bufferingSent = value;
-    // The film time and what is in hand go to the playback log; the server pauses the room at the position.
-    send({ type: 'buffering', value, position: filmTime(), ahead: bufferedAhead() });
+    // The film time and what is in hand go to the playback log; the server pauses the room at the
+    // position. A video with no data yet has no film time of its own: where the room is.
+    const position = video.readyState >= 1 ? filmTime() : expectedPosition();
+    send({ type: 'buffering', value, position, ahead: bufferedAhead() });
   }
   // ---- a picture that stops while the film goes on
   // A friend's screen went black with the time running and came back after a seek: the browser's
