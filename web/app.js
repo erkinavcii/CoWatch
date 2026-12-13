@@ -124,7 +124,7 @@
     room: { playing: false, position: 0, updatedAt: 0, rate: 1, loading: false, waiting: [], seq: 0 },
     media: null, progress: null, members: [], tracks: [], cues: new Map(), osEnabled: false, opening: false,
     joined: false, hls: null, streamId: null, primary: '', secondary: '',
-    bufferingSent: false, waitTimer: null, loadStartedAt: 0, noDataSince: 0, noDataSent: null, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
+    bufferingSent: false, waitTimer: null, loadStartedAt: 0, noDataSince: 0, noDataSent: null, manifestFails: 0, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
     torrent: null, downloadThrottled: false,
     palette: ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#cc5de8', '#ff922b', '#22b8cf', '#f06595'],
     penMode: false, eraser: false, iceServers: [], hevcFailed: false, hevcStreamFailed: null, sentHevc: null,
@@ -519,6 +519,7 @@
     fragLoadPolicy: hlsPolicy(120000, 6, 8),
   };
 
+  const MANIFEST_ERRORS = new Set(['manifestLoadError', 'manifestLoadTimeOut', 'manifestParsingError']);
   function loadStream (media) {
     destroyPlayer();
     S.streamId = media.streamId;
@@ -543,7 +544,15 @@
         }
         if (!data.fatal) return;
         report('hls_error', `${data.type} ${data.details}${data.error ? `: ${data.error.message || data.error}` : ''}`);
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && MANIFEST_ERRORS.has(data.details)) {
+          // startLoad does nothing when the manifest never came (hls.js has no levels to load
+          // and does not ask for the manifest again): the player stayed at readyState 0 for good,
+          // 37 minutes on 30 November. The stream is loaded afresh instead, sooner the first
+          // times and at most every 30 s while it keeps failing.
+          const wait = Math.min(30000, 3000 * 2 ** S.manifestFails);
+          S.manifestFails += 1;
+          setTimeout(() => { if (S.hls === hls && S.media) loadStream(S.media); }, wait);
+        } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           setTimeout(() => { if (S.hls === hls) hls.startLoad(); }, 1500);
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           // The first time a plain recovery; again within 20 s with the audio codec swapped; a
@@ -561,6 +570,7 @@
         }
       });
       hls.on(Hls.Events.FRAG_LOADED, (_event, data) => noteFragment(data));
+      hls.on(Hls.Events.MANIFEST_PARSED, () => { S.manifestFails = 0; });
       hls.on(Hls.Events.INIT_PTS_FOUND, (_event, data) => {
         console.debug('[cowatch] initPTS', data.initPTS / data.timescale, 'streamStart', media.streamStart);
       });
