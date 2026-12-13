@@ -124,7 +124,7 @@
     room: { playing: false, position: 0, updatedAt: 0, rate: 1, loading: false, waiting: [], seq: 0 },
     media: null, progress: null, members: [], tracks: [], cues: new Map(), osEnabled: false, opening: false,
     joined: false, hls: null, streamId: null, primary: '', secondary: '',
-    bufferingSent: false, waitTimer: null, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
+    bufferingSent: false, waitTimer: null, loadStartedAt: 0, dragging: false, isHost: false, canLibrary: false, libraryConfigured: false, canChangeMedia: true, cohost: null, autoplayBlocked: false,
     torrent: null, downloadThrottled: false,
     palette: ['#ff6b6b', '#4dabf7', '#51cf66', '#fcc419', '#cc5de8', '#ff922b', '#22b8cf', '#f06595'],
     penMode: false, eraser: false, iceServers: [], hevcFailed: false, hevcStreamFailed: null, sentHevc: null,
@@ -522,6 +522,7 @@
   function loadStream (media) {
     destroyPlayer();
     S.streamId = media.streamId;
+    S.loadStartedAt = performance.now(); // onRepair leaves a stream this young alone while it arrives
     const startLocal = Math.max(0, expectedPosition() - media.streamStart);
     if (window.Hls && Hls.isSupported()) {
       const hls = new Hls({
@@ -778,9 +779,28 @@
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) lumaWatch.calmUntil = Math.max(lumaWatch.calmUntil, performance.now() + 5000);
   });
+  // A video with no picture yet (readyState < 2) is not a stopped decoder: its first part is
+  // still on the way. On a slow link (Funnel) that took more than a minute, and the repair below
+  // made it worse: the seek did nothing, and the fresh stream threw away the half-arrived part,
+  // three times in a row (playback.log, 30 November and 12 December, readyState 0). The current
+  // stream gets LOAD_PATIENCE_MS from loadStream; only after that, or for an old stream, is it
+  // loaded afresh.
+  const LOAD_PATIENCE_MS = 90000;
   function onRepair () {
     if (!S.media) return;
     const now = performance.now();
+    if (video.readyState < 2) {
+      const loadingMs = now - (S.loadStartedAt || 0);
+      const loadingS = Math.round(loadingMs / 1000);
+      if (S.streamId === S.media.streamId && loadingMs < LOAD_PATIENCE_MS) {
+        report('repaired', `no picture yet, the stream is still loading (${loadingS} s); left alone`);
+        return;
+      }
+      lumaWatch.calmUntil = now + 4000;
+      report('repaired', `no picture after ${loadingS} s of loading; loading the stream afresh`);
+      loadStream(S.media);
+      return;
+    }
     if (now - lumaWatch.lastRepair > 60000) lumaWatch.step = 0; // the last repair held: start again gently
     lumaWatch.lastRepair = now;
     lumaWatch.step += 1;
