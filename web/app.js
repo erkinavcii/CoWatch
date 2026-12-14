@@ -488,8 +488,10 @@
     if (!media || changedFilm) resetThumb();
     else if (!media.thumbs) hideThumb();
     if (!media) {
+      S.manifestFails = 0;
       destroyPlayer();
     } else if (media.streamId !== S.streamId) {
+      S.manifestFails = 0;
       loadStream(media);
     }
     renderAll();
@@ -501,6 +503,7 @@
     video.removeAttribute('src');
     video.load();
     S.streamId = null;
+    S.noDataSince = 0;
   }
 
   // Patient loading: hls.js gives up on a request with no first byte in 10 s and asks for it
