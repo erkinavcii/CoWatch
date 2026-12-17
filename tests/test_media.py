@@ -547,6 +547,49 @@ def test_fmp4_start_time_matches_ffprobe_for_copy_and_transcode(sample, monkeypa
     asyncio.run(run())
 
 
+def test_the_film_time_is_in_the_segments_not_in_an_empty_edit(sample):
+    """Chrome 159 applies an empty edit in init.mp4 (ffmpeg 8+ wrote the start there): after a
+    seek the picture was at 13 s while the player waited at 0, a black screen."""
+    from server import media
+
+    cfg = get_settings()
+
+    def boxes(data, path, start=0, end=None):
+        for kind, s, e in media._iter_mp4_boxes(data, start, end):
+            if kind == path[0]:
+                if len(path) == 1:
+                    yield data[s:e]
+                else:
+                    yield from boxes(data, path[1:], s, e)
+
+    async def run():
+        info = await probe(cfg, str(sample))
+        source = MediaSource(kind="file", url=str(sample), title=sample.name, size=info.size, media_key="edits")
+        for mode in ("copy", "transcode"):
+            session = MediaSession(cfg, source, info)
+            session.mode = mode
+            try:
+                await session.start_at(13)
+                out_dir = session.stream.out_dir
+                segs, _ = session.stream.read_playlist()
+                init, seg = (out_dir / "init.mp4").read_bytes(), (out_dir / segs[0][0]).read_bytes()
+            finally:
+                session.stop()
+            for elst in boxes(init, (b"moov", b"trak", b"edts", b"elst")):
+                wide = elst[0] == 1
+                for i in range(int.from_bytes(elst[4:8], "big")):
+                    at = 8 + i * (20 if wide else 12)
+                    size = 8 if wide else 4
+                    duration = int.from_bytes(elst[at:at + size], "big")
+                    media_time = int.from_bytes(elst[at + size:at + 2 * size], "big", signed=True)
+                    assert not (media_time == -1 and duration), (mode, duration)
+            times = [int.from_bytes(t[4:12] if t[0] == 1 else t[4:8], "big")
+                     for t in boxes(seg, (b"moof", b"traf", b"tfdt"))]
+            assert len(times) >= 2 and all(times), (mode, times)
+
+    asyncio.run(run())
+
+
 def test_read_fmp4_start_time_uses_elst_when_sidx_ept_is_zero():
     import struct
     from server.media import _read_fmp4_start_time

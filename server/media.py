@@ -562,6 +562,11 @@ def build_command(
         "-hls_playlist_type", "event",
         "-hls_segment_type", "fmp4",
         "-hls_fmp4_init_filename", "init.mp4",
+        # The film time goes into the segments themselves (tfdt). Without this ffmpeg 8+ starts
+        # them at 0 and puts the time into init.mp4 as an empty edit; Chrome 159 applies that
+        # edit (156 ignored it), so after a seek the picture sat at e.g. 600 s while hls.js and
+        # the player waited at 0: a black screen for everyone on Chrome.
+        "-hls_segment_options", "movflags=+frag_discont",
         "-hls_segment_filename", _ffmpeg_out(out_dir / "seg_%05d.m4s"),
         "-hls_flags", "independent_segments+temp_file",
         _ffmpeg_out(out_dir / "index.m3u8"),
