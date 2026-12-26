@@ -448,6 +448,7 @@ button {
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 7px 12px; cursor: pointer; white-space: nowrap;
 }
 button:hover { border-color: #3a404c; }
+button:active:not(:disabled), a.button:active { filter: brightness(1.35); }
 button:disabled { opacity: .55; cursor: progress; }
 button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 button.ghost { background: transparent; }
