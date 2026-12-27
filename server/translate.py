@@ -18,7 +18,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
 import httpx
@@ -481,24 +481,38 @@ class Result:
     brief: str
 
 
+@dataclass
+class Memo:
+    """What a translation has so far. Kept by the caller, so that one that failed half way (the
+    provider went down, the balance ran out) goes on from there and nothing is paid for twice."""
+    brief: Optional[str] = None
+    lines: dict[int, str] = field(default_factory=dict)  # by number (index + 1), as the model gave them
+
+
 Progress = Callable[[int, int], Awaitable[None]]
 
 
 async def translate(model, cues: list[Cue], source: str, target: str, title: str = "",
-                    brief: Optional[str] = None, progress: Optional[Progress] = None) -> Result:
+                    brief: Optional[str] = None, progress: Optional[Progress] = None,
+                    memo: Optional[Memo] = None) -> Result:
     """`source` and `target` are language codes. `brief` from an earlier translation of the same
-    subtitle skips the first pass. `progress(done, total)` after each request."""
+    subtitle skips the first pass. `progress(done, total)` after each request. `memo` fills up as
+    the parts come back; given again after a failure, only the parts that are missing are asked for."""
+    memo = memo if memo is not None else Memo()
     if not cues:
         raise TranslateError("the subtitle has no lines", "ai_empty")
     if len(cues) > MAX_LINES:
         raise TranslateError(f"{len(cues)} lines; at most {MAX_LINES}", "ai_too_long")
     if isinstance(model, MTService):
-        return await _translate_lines(model, cues, source, target, progress)
+        return await _translate_lines(model, cues, source, target, progress, memo)
+    brief = brief or memo.brief
     lines = [to_line(text) for _, _, text in cues]
     names = {"source": language_name(source), "target": language_name(target)}
     chunks = [range(i, min(i + CHUNK, len(lines))) for i in range(0, len(lines), CHUNK)]
     total = len(chunks) + (brief is None)
-    done = 0
+    done_lines = memo.lines
+    left = [chunk for chunk in chunks if any(i + 1 not in done_lines for i in chunk)]
+    done = len(chunks) - len(left)
 
     async def step() -> None:
         nonlocal done
@@ -511,15 +525,15 @@ async def translate(model, cues: list[Cue], source: str, target: str, title: str
             brief = (await model.complete(SYSTEM, BRIEF_PROMPT.format(
                 title=title or "an unnamed film", lines=_brief_sample(lines), **names))).strip()
             brief = _THINK.sub("", brief).strip() or "(none)"
+            memo.brief = brief
             await step()
         notes = "".join(f"\n- {note}" for note in LANGUAGE_NOTES.get(target.lower(), []))
-        done_lines: dict[int, str] = {}
         gate = asyncio.Semaphore(PARALLEL)
 
         async def run(chunk: range) -> None:
             start = max(0, chunk.start - CONTEXT)
             context = numbered(lines[start:chunk.start], start + 1) or "(none)"
-            todo = list(chunk)
+            todo = [i for i in chunk if i + 1 not in done_lines]
             async with gate:
                 for _attempt in range(2):  # once more for the lines that came back missing
                     prompt = CHUNK_PROMPT.format(brief=brief, notes=notes, context=context,
@@ -534,7 +548,7 @@ async def translate(model, cues: list[Cue], source: str, target: str, title: str
 
         try:
             async with asyncio.TaskGroup() as group:
-                for chunk in chunks:
+                for chunk in left:
                     group.create_task(run(chunk))
         except BaseExceptionGroup as group_error:  # the first failure stops the rest
             first = group_error.exceptions[0]
@@ -552,15 +566,16 @@ async def translate(model, cues: list[Cue], source: str, target: str, title: str
 
 
 async def _translate_lines(service: MTService, cues: list[Cue], source: str, target: str,
-                           progress: Optional[Progress]) -> Result:
+                           progress: Optional[Progress], memo: Memo) -> Result:
     """A service: each subtitle as one line (its own line breaks become spaces; the player wraps
     long lines anyway), in batches, a few at a time."""
     lines = [" ".join(text.split()) for _, _, text in cues]
     if isinstance(service, MyMemory):
         service.check(lines)
     batches = [range(i, min(i + service.batch, len(lines))) for i in range(0, len(lines), service.batch)]
-    got: list[str] = [""] * len(lines)
-    done = 0
+    got: list[str] = [memo.lines.get(i + 1, "") for i in range(len(lines))]
+    left = [batch for batch in batches if any(i + 1 not in memo.lines for i in batch)]
+    done = len(batches) - len(left)
     gate = asyncio.Semaphore(service.parallel)
 
     async def run(batch: range) -> None:
@@ -568,7 +583,7 @@ async def _translate_lines(service: MTService, cues: list[Cue], source: str, tar
         async with gate:
             out = await service.translate_lines([lines[i] for i in batch], source, target)
         for i, text in zip(batch, out):
-            got[i] = text.strip()
+            got[i] = memo.lines[i + 1] = text.strip()
         done += 1
         if progress is not None:
             await progress(done, len(batches))
@@ -576,7 +591,7 @@ async def _translate_lines(service: MTService, cues: list[Cue], source: str, tar
     async with _http_session(service):
         try:
             async with asyncio.TaskGroup() as group:
-                for batch in batches:
+                for batch in left:
                     group.create_task(run(batch))
         except BaseExceptionGroup as group_error:
             first = group_error.exceptions[0]

@@ -484,7 +484,7 @@
   function applyMedia (media) {
     const changedFilm = (S.media && S.media.mediaKey) !== (media && media.mediaKey);
     S.media = media;
-    if (changedFilm) { S.cues.clear(); resetAddonSubs(); ALIGN.swap = null; }
+    if (changedFilm) { S.cues.clear(); resetAddonSubs(); ALIGN.swap = null; dropAiNotice(); }
     if (!media || changedFilm) resetThumb();
     else if (!media.thumbs) hideThumb();
     if (!media) {
@@ -4210,6 +4210,11 @@
     }
     renderAi();
   });
+  // A translation belongs to its film: it goes on quietly on the server when the room opens another.
+  function dropAiNotice () {
+    if (AI.toast) AI.toast.remove();
+    AI.toast = null; AI.asked = null; AI.status.busy = null;
+  }
   // One notice follows the translation for everyone, like the steps of opening a film.
   function onAiStatus (msg, params) {
     const lang = langName(params.lang || '');

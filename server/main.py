@@ -127,12 +127,14 @@ class Controller:
         self.tasks: list[asyncio.Task] = []
         self._relays: set[asyncio.Task] = set()
         self.screen_paused = False  # the film was paused for a screen share: it goes on afterwards
-        self.translating: Optional[str] = None  # the language of the translation running now
+        self.translating: dict[str, str] = {}  # film -> the language of its translation running now
         self.aligning: Optional[str] = None  # the subtitle being aligned now (server/align.py)
         self.open_task: Optional[asyncio.Task] = None  # the film being opened, to cancel
         self.opening_hash: Optional[str] = None  # its torrent, for the progress shown while it opens
         self.embedded_tried: set[str] = set()  # films whose own subtitles were read (or tried) this run
         self.briefs: dict[tuple[str, str], str] = {}  # (film, source subtitle) -> its brief, for the next language
+        # (film, source subtitle, language, model) -> what a translation that failed had finished
+        self.unfinished: dict[tuple, translate.Memo] = {}
         self.luma: dict[str, LumaTrack] = {}  # client id -> brightness samples, for the black picture check
         self.net_noticed: dict[str, float] = {}  # viewer -> when the host last heard they keep stalling
         self.hevc_logged: dict[str, tuple[bool, bool, bool]] = {}  # viewer -> last logged HEVC capabilities
@@ -1061,37 +1063,46 @@ class Controller:
 
     async def translate_subtitle(self, source: dict, lang: str) -> None:
         """Runs in the background (see the API). Everyone sees one notice that follows the steps;
-        the translation then joins everyone's subtitle list."""
+        the translation then joins everyone's subtitle list. It belongs to its film: when the room
+        opens another one meanwhile, it finishes quietly (it is paid for) and is there next time."""
         session = self.session
-        key = session.source.media_key
+        key, title = session.source.media_key, session.source.title
+        memo_key = (key, source["id"], lang, cfg.ai_label)
+        memo = self.unfinished.setdefault(memo_key, translate.Memo())
+
+        async def tell(status: str, level: str = "info", **params) -> None:
+            if self.session is not None and self.session.source.media_key == key:
+                await self.status(status, level, lang=lang, **params)
+
         try:
             model = translate.model_for(cfg)
+            kind = "MT" if cfg.ai_service else "AI"  # machine translation or a language model
+            label, model_name = f"{kind} · {cfg.ai_label}", cfg.ai_model  # the settings may change meanwhile
             cues = self.store.cues(key, source["id"])
 
             async def progress(done: int, total: int) -> None:
-                await self.status("translating", lang=lang, done=done, total=total)
+                await tell("translating", done=done, total=total)
 
             await progress(0, 0)
             result = await translate.translate(
-                model, cues, source["lang"], lang, title=session.source.title,
-                brief=self.briefs.get((key, source["id"])), progress=progress)
+                model, cues, source["lang"], lang, title=title,
+                brief=self.briefs.get((key, source["id"])), progress=progress, memo=memo)
+            self.unfinished.pop(memo_key, None)
             if result.brief:
                 self.briefs[(key, source["id"])] = result.brief
-            if session is not self.session:
-                return  # the film was closed meanwhile
-            kind = "MT" if cfg.ai_service else "AI"  # machine translation or a language model
-            track = self.store.add(key, lang, f"{kind} · {cfg.ai_label}", "ai", result.cues,
-                                   extra={"fromTrack": source["id"], "model": cfg.ai_model})
-            await self.broadcast_tracks()
-            await self.status("translated", lang=lang, track=track["id"], label=track["label"], missing=result.missing)
+            track = self.store.add(key, lang, label, "ai", result.cues,
+                                   extra={"fromTrack": source["id"], "model": model_name})
+            if self.session is not None and self.session.source.media_key == key:
+                await self.broadcast_tracks()
+            await tell("translated", track=track["id"], label=track["label"], missing=result.missing)
         except translate.TranslateError as exc:
             log.warning("translation failed: %s", exc)
-            await self.status("translate_failed", "error", lang=lang, code=exc.code, detail=str(exc)[:200])
+            await tell("translate_failed", "error", code=exc.code, detail=str(exc)[:200])
         except Exception as exc:  # keep the room usable whatever happened
             log.exception("translation failed")
-            await self.status("translate_failed", "error", lang=lang, code="ai_error", detail=str(exc)[:200])
+            await tell("translate_failed", "error", code="ai_error", detail=str(exc)[:200])
         finally:
-            self.translating = None
+            self.translating.pop(key, None)
 
     # ---- subtitle-to-subtitle alignment (server/align.py) ----
     def aligned_track(self, source_id: str, reference_id: str) -> Optional[dict]:
@@ -1561,7 +1572,7 @@ async def api_status(request: Request):
             "enabled": cfg.ai_enabled,
             "allowed": can_translate(request),
             "provider": cfg.ai_label,
-            "busy": ctl.translating,
+            "busy": ctl.translating.get(ctl.session.source.media_key) if ctl.session is not None else None,
         },
         "canAlign": can_translate(request),
     }
@@ -2110,10 +2121,13 @@ async def api_translate(body: TranslateBody, request: Request):
     done = ctl.ai_translation(source["id"], lang)
     if done is not None:
         return {"track": done["id"], "cached": True}
-    if ctl.translating:
+    film = ctl.session.source.media_key
+    if film in ctl.translating:
         raise HTTPException(409, detail="ai_busy")
-    ctl.translating = lang  # before the task starts: a second click finds it busy
-    asyncio.create_task(ctl.translate_subtitle(source, lang))
+    ctl.translating[film] = lang  # before the task starts: a second click finds it busy
+    task = asyncio.create_task(ctl.translate_subtitle(source, lang))
+    ctl._relays.add(task)  # asyncio keeps only a weak reference to a task
+    task.add_done_callback(ctl._relays.discard)
     return {"ok": True}
 
 

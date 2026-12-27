@@ -91,6 +91,32 @@ def test_a_known_brief_skips_the_first_pass_and_too_many_missing_lines_fail():
     assert info.value.code == "ai_empty"
 
 
+def test_a_failed_translation_goes_on_from_what_it_had(monkeypatch):
+    monkeypatch.setattr(translate, "CHUNK", 10)
+    monkeypatch.setattr(translate, "PARALLEL", 1)
+    memo, first = translate.Memo(), FakeModel()
+
+    class Broke(FakeModel):  # the balance runs out at the third chunk
+        async def complete(self, system, prompt):
+            if "Lines to translate:\n#21 " in prompt:
+                raise TranslateError("no credit", "ai_quota")
+            return await first.complete(system, prompt)
+
+    with pytest.raises(TranslateError):
+        asyncio.run(translate.translate(Broke(), cues(25), "en", "tr", memo=memo))
+    assert sorted(memo.lines) == list(range(1, 21)) and memo.brief.startswith("Summary")
+
+    again, steps = FakeModel(), []
+
+    async def progress(done, total):
+        steps.append((done, total))
+
+    result = asyncio.run(translate.translate(again, cues(25), "en", "tr", memo=memo, progress=progress))
+    assert len(again.prompts) == 1 and "#21 " in again.prompts[0]  # neither the brief nor the first two chunks
+    assert result.missing == 0 and all(text.startswith("TR ") for _, _, text in result.cues)
+    assert steps == [(3, 3)]
+
+
 def test_openai_compatible_requests_models_and_errors(monkeypatch):
     seen = []
 
@@ -197,7 +223,7 @@ def test_the_room_translates_once_and_only_the_trusted_may_start(monkeypatch, tm
                                                          ai_model="m", ai_translate="trusted", data_dir=tmp_path))
     monkeypatch.setattr(main.ctl, "store", SubtitleStore(tmp_path / "subs"))
     monkeypatch.setattr(main.ctl, "session", Session())
-    monkeypatch.setattr(main.ctl, "translating", None)
+    monkeypatch.setattr(main.ctl, "translating", {})
     monkeypatch.setattr(main.ctl, "briefs", {})
     source = main.ctl.store.add("film1", "en", "upload", "upload", cues(12))
     calls = []
@@ -228,6 +254,44 @@ def test_the_room_translates_once_and_only_the_trusted_may_start(monkeypatch, tm
         while main.ctl.translating and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not any(p.startswith("Below are the subtitles") for p in calls[count:])
+
+
+def test_a_translation_finishes_for_its_own_film_when_the_room_moved_on(monkeypatch, tmp_path):
+    from server.subtitles import SubtitleStore
+
+    monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, ai_provider="custom", ai_protocol="openai",
+                                                         ai_base_url="https://llm.example/v1", ai_api_key="k",
+                                                         ai_model="m", data_dir=tmp_path))
+
+    async def run():
+        ctl = main.Controller()
+        ctl.store, ctl.session = SubtitleStore(tmp_path / "subs"), Session()
+        source = ctl.store.add("film1", "en", "upload", "upload", cues(12))
+        told, asked, go_on = [], asyncio.Event(), asyncio.Event()
+
+        async def status(key, level="info", **params):
+            told.append(key)
+
+        async def complete(self, system, prompt):
+            if not prompt.startswith("Below are the subtitles"):
+                asked.set()
+                await go_on.wait()
+            return await FakeModel().complete(system, prompt)
+
+        monkeypatch.setattr(ctl, "status", status)
+        monkeypatch.setattr(translate.OpenAIModel, "complete", complete)
+        ctl.translating["film1"] = "tr"
+        task = asyncio.create_task(ctl.translate_subtitle(source, "tr"))
+        await asked.wait()
+        ctl.session = Session()
+        ctl.session.source.media_key = "film2"
+        go_on.set()
+        await task
+        made = ctl.store.find("film1", source="ai", lang="tr")
+        assert made and made["fromTrack"] == source["id"] and ctl.store.list("film2") == []
+        assert "translated" not in told and ctl.translating == {} and ctl.unfinished == {}
+
+    asyncio.run(run())
 
 
 def test_the_settings_page_keeps_the_key_and_tries_the_model(monkeypatch, tmp_path):
