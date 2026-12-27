@@ -615,6 +615,23 @@
     reportBuffering(true);
   }
 
+  // ---- out of film without a `waiting` event
+  // The browser fires `waiting` once. When the room stood still at that moment (someone else was
+  // waiting, too), the listener below had nothing to report, no other event came, and the room
+  // went on without this viewer. So a player that has had nothing to show for a while with the
+  // room running says so itself; not over and over, when the server let the room go on without it.
+  const STARVED_MS = 1500;
+  const STARVED_AGAIN_MS = 20000;
+  function noteStarved (starving) {
+    const now = performance.now();
+    const atEnd = video.ended || filmTime() > S.media.duration - 1;
+    if (!starving || S.bufferingSent || atEnd) { S.starvedSince = 0; return; }
+    if (!S.starvedSince) S.starvedSince = now;
+    if (now - S.starvedSince < STARVED_MS || now - (S.starvedSent || -Infinity) < STARVED_AGAIN_MS) return;
+    S.starvedSent = now;
+    reportBuffering(true);
+  }
+
   function syncTick () {
     if (!S.joined || !S.media || !S.streamId) return;
     if (video.readyState < 1) { noteNoData(); return; }
@@ -623,6 +640,7 @@
     const expected = expectedPosition();
     const drift = filmTime() - expected;
     const starving = running && video.readyState < 3; // buffering: let the buffering report handle it
+    noteStarved(starving);
     if (!video.seeking && !starving) {
       if (Math.abs(drift) > (running ? 1.0 : 0.15)) seekFilm(expected);
       else if (running && Math.abs(drift) > 0.1) setRate(drift > 0 ? 0.95 : 1.05);
