@@ -486,7 +486,7 @@
   function applyMedia (media) {
     const changedFilm = (S.media && S.media.mediaKey) !== (media && media.mediaKey);
     S.media = media;
-    if (changedFilm) { S.cues.clear(); resetAddonSubs(); ALIGN.swap = null; dropAiNotice(); }
+    if (changedFilm) { S.cues.clear(); resetAddonSubs(); ALIGN.swap = null; dropAiNotice(); NEXT.dismissed = null; }
     if (!media || changedFilm) resetThumb();
     else if (!media.thumbs) hideThumb();
     if (!media) {
@@ -3154,7 +3154,7 @@
   // two clicks at the end of an episode do not skip one. Near the end a card over the picture
   // offers it to whoever may open it. A film opened again starts paused where it was left: the
   // server says so (`resumed`) and anyone may start it from the beginning.
-  const NEXT = { offeredFor: null, dismissed: null, film: null };
+  const NEXT = { offeredFor: null, dismissed: null };
   const RESUMED = { ask: null, timer: null };
   const NEXT_OFFER_S = 60;
   const nextBtn = $('#nextBtn');
@@ -3183,11 +3183,9 @@
   }
   nextBtn.addEventListener('click', openNext);
   // Once a second: the last minute of the film (or its end) offers the next episode. "Not now"
-  // holds until another film opens; the resume notice goes once the room has left that point.
+  // holds until another film opens (applyMedia); the resume notice goes once the room has left that point.
   setInterval(() => {
     const m = S.media;
-    const film = m ? m.mediaKey : null;
-    if (film !== NEXT.film) { NEXT.film = film; NEXT.dismissed = null; }
     if (RESUMED.ask && m && Math.abs(expectedPosition() - RESUMED.ask.at) > 5) { RESUMED.ask = null; renderShareAsks(); }
     if (RETURNED.ask && m && expectedPosition() - RETURNED.ask.at < 5) { RETURNED.ask = null; renderShareAsks(); } // taken back
     const near = !!m && m.duration > 0 && expectedPosition() >= m.duration - Math.min(NEXT_OFFER_S, m.duration / 4);
