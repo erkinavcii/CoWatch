@@ -910,10 +910,11 @@ class Controller:
                 continue
             tags = stream.get("tags") or {}
             label = re.sub(r"[\x00-\x1f\x7f]", "", str(tags.get("title") or "")).strip()[:60] or f"#{number}"
-            if (stream.get("disposition") or {}).get("forced"):
+            extra = {"stream": stream["index"], "hashMatch": True}
+            if (stream.get("disposition") or {}).get("forced"):  # only the signs and the foreign lines
+                extra["forced"] = True
                 label += " (forced)"
-            self.store.add(key, subtitle_lang(tags.get("language")), label, "embedded", cues,
-                           {"stream": stream["index"], "hashMatch": True})
+            self.store.add(key, subtitle_lang(tags.get("language")), label, "embedded", cues, extra)
             added += 1
         log.info("%d subtitles from the file of %s", added, session.source.title)
         if added and self.session is session:

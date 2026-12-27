@@ -252,6 +252,7 @@ def test_the_subtitles_inside_a_file_become_tracks_once(subbed_sample):
         tracks = ctl.store.list("embedded-test")
         assert [(t["lang"], t["label"], t["source"], t["hashMatch"]) for t in tracks] == [
             ("tr", "Türkçe [Fansub]", "embedded", True), ("en", "#2 (forced)", "embedded", True)]
+        assert [t.get("forced", False) for t in tracks] == [False, True]  # the page picks it last
         tr = ctl.store.cues("embedded-test", tracks[0]["id"])
         assert tr[0] == (1.0, 2.5, "Güzel, şimdi çıkıyoruz.") and tr[1][2] == "İkinci satır\nalt satır"
         en = ctl.store.cues("embedded-test", tracks[1]["id"])
