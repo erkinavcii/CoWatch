@@ -137,6 +137,7 @@ class Controller:
         self.net_noticed: dict[str, float] = {}  # viewer -> when the host last heard they keep stalling
         self.hevc_logged: dict[str, tuple[bool, bool, bool]] = {}  # viewer -> last logged HEVC capabilities
         self.last_jump = -math.inf  # monotonic: the last seek, after which everyone loads for a moment
+        self.jumped_to = 0.0  # its film time: a stall is never taken back before it
         self.next_item: Optional[dict] = None  # the next episode of the film playing (find_next)
         self.positions = PositionStore(cfg.data_dir / "positions.json")  # where each film was left
         self.thumbs = ThumbMaker(cfg, ThumbStore(cfg.thumbs_dir))  # pictures over the seek bar (thumbs.py)
@@ -494,14 +495,17 @@ class Controller:
             since = client.buffering_since
             if self.room.set_buffering(client, value):
                 self.log_buffering(client, msg, since)
-                if value:
-                    # Pause everyone where the slow viewer stopped, so they miss nothing
-                    # (at most 10 s back, in case the reported position is off).
+                if value and self.room.playing:
+                    # Pause everyone where the slow viewer stopped, so they miss nothing (at most
+                    # 10 s back, in case the reported position is off, and never to before the
+                    # last seek: a report sent just before it arrives just after). A paused room
+                    # stays where it was paused.
                     try:
                         stalled_at = float(msg.get("position"))
                     except (TypeError, ValueError):
                         stalled_at = math.nan
-                    if math.isfinite(stalled_at) and self.room.position - 10 <= stalled_at < self.room.position:
+                    earliest = max(self.room.position - 10, self.jumped_to - 0.5)
+                    if math.isfinite(stalled_at) and earliest <= stalled_at < self.room.position:
                         self.room.seek(stalled_at)
                 await self.broadcast_state()
                 await self.room.broadcast(self.room.members_msg())
@@ -543,6 +547,7 @@ class Controller:
             return
         target = max(0.0, min(target, max(0.0, session.duration - 0.5)))
         self.last_jump = time.monotonic()
+        self.jumped_to = target
         self.room.seek(target)
         if self.restart_task and not self.restart_task.done():
             self.restart_target = target  # picked up when the current restart finishes
@@ -782,6 +787,7 @@ class Controller:
                 await self._drop_torrent(old.source.info_hash, keep=source.info_hash)
             self.download_throttled = False
             self.room.reset()
+            self.jumped_to = resume or 0.0
             if resume:
                 self.room.seek(resume)  # paused there; everyone is told and may start from 0
             self.next_item = upcoming
