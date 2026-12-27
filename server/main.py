@@ -284,7 +284,7 @@ class Controller:
         went on without them for a while, everyone can take it back to where they were."""
         back = self.attendance.back(client.viewer or client.id, self.film_key(), self.room.current_position(), seen)
         if back is None:
-            key = "viewer_joined"
+            key = None if self.attendance.settling() else "viewer_joined"
         elif back.announce and back.missed_from is None:
             key = "viewer_back"
         else:
