@@ -1,0 +1,38 @@
+name: browser tests
+
+# tests/e2e: two and more real browser pages against a real server. Slower than pytest, so only
+# when something they cover changed, or by hand. Not here: hevc_copy.py (needs a Chrome or Edge
+# that decodes HEVC, which these machines do not have).
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", "web/**", "samples/**", "tests/e2e/**", "requirements*.txt", ".github/workflows/browser.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [two_viewers, film_file, voice_camera, next_episode, setup_wizard, slow_link]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg fonts-dejavu-core
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python tests/e2e/${{ matrix.script }}.py
+        env:
+          PYTHONIOENCODING: utf-8
