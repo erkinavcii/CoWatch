@@ -35,6 +35,8 @@ HOOKS = """(() => {
       if (n.classList && n.classList.contains('toast')) window.__toasts.push(n.textContent);
     }
   }).observe(document, { childList: true, subtree: true });
+  // `__noWaiting`: the browser's `waiting` events never reach the page.
+  window.addEventListener('waiting', (e) => { if (window.__noWaiting) e.stopImmediatePropagation(); }, true);
   const Real = window.WebSocket;
   let cut = false;
   const open = new Set();
@@ -196,6 +198,25 @@ def run(headed: bool) -> None:
             check("who had enough film in hand missed nothing: together, and no question", playing_together(a, b) and not card(a) and not card(b),
                   f"{film_time(a):.2f} vs {film_time(b):.2f}; {card(a)}")
 
+            # ---- out of film without a `waiting` event (it came while the room stood still): the room
+            # still waits, so that nobody is left behind, and goes on when the film is there again
+            missing = []
+            b.evaluate("() => { window.__noWaiting = true; }")
+            b.route("**/hls/**/seg_*", lambda route: (missing.append(1), route.abort()))
+            errors_before = len(errors)
+            a.evaluate("() => { const bar = document.querySelector('#seekBar'); bar.value = '190'; bar.dispatchEvent(new Event('input')); bar.dispatchEvent(new Event('change')); }")
+            a.wait_for_function(f"() => {DBG}.expected > 185", timeout=5000)
+            me = b.evaluate(f"() => {DBG}.clientId")
+            a.wait_for_function(f"(id) => {DBG}.room.waiting.includes(id)", arg=me, timeout=10000)
+            check("a player that ran dry unnoticed says so by itself: the room waits for it", len(missing) > 0)
+            b.unroute("**/hls/**/seg_*")
+            b.evaluate("() => { window.__noWaiting = false; }")
+            a.wait_for_function(f"() => !{DBG}.room.waiting.length", timeout=30000)
+            check("and goes on together when its film is there", playing_together(a, b), f"{film_time(a):.2f} vs {film_time(b):.2f}")
+            errors[errors_before:] = [e for e in errors[errors_before:] if "Failed to load resource" not in e]
+            a.evaluate("() => { const bar = document.querySelector('#seekBar'); bar.value = '60'; bar.dispatchEvent(new Event('input')); bar.dispatchEvent(new Event('change')); }")
+            playing_together(a, b)
+
             # ---- she closes the page and is back after 15 s: the film can go back to where she was
             left_at = film_time(b)
             b.close()
@@ -237,32 +258,52 @@ def run(headed: bool) -> None:
             check("an empty room stops, and the film waits where the last one left it",
                   not room["playing"] and abs(film_time(a) - left_at) < 2, f"left at {left_at:.1f}; {room}")
 
-            # ---- small screens: nothing runs off the side, the subtitles stay on the picture
-            for name, size in (("small-phone", (360, 640)), ("phone", (390, 844)), ("phone-landscape", (844, 390)), ("tablet", (820, 1180))):
-                ctx = person(browser, name, {"primaryLang": "ru", "secondaryLang": "tr"}, size, has_touch=True, is_mobile=True,
-                             device_scale_factor=2)
+            # ---- small screens: the join button is there at once, nothing runs off the side, the
+            # subtitles stay on the picture. Friends come through Tailscale; the last one is the
+            # host with a narrow window on this computer (the share card is only theirs).
+            friend = {"has_touch": True, "is_mobile": True, "device_scale_factor": 2,
+                      "extra_http_headers": {"Tailscale-User-Login": "friend@example.com"}}
+            for name, size, more in (("small-phone", (360, 560), friend), ("phone", (390, 844), friend),
+                                     ("phone-landscape", (844, 340), friend), ("tablet", (820, 1180), friend),
+                                     ("narrow-host", (420, 700), {})):
+                ctx = person(browser, name, {"primaryLang": "ru", "secondaryLang": "tr"}, size, **more)
                 page = ctx.new_page()
                 page.on("pageerror", lambda exc, n=name: errors.append(f"{n} pageerror: {exc}"))
                 page.goto(f"{base}/?k={KEY}")
                 page.screenshot(path=str(shots / f"{name}-join.png"))
-                button = page.evaluate("() => { const r = document.querySelector('#joinForm button[type=submit]').getBoundingClientRect(); return [r.left, r.right, r.top, r.bottom, document.querySelector('#joinOverlay').scrollHeight]; }")
+                door = page.evaluate("""() => {
+                  const over = document.querySelector('#joinOverlay');
+                  const r = document.querySelector('#joinForm button[type=submit]').getBoundingClientRect();
+                  over.scrollTop = 0;
+                  const top = document.querySelector('.join-card h1').getBoundingClientRect().top;
+                  return { left: r.left, right: r.right, bottom: r.bottom, title: top, w: innerWidth, h: innerHeight };
+                }""")
+                check(f"{name} {size[0]}×{size[1]}: the join button is there without scrolling, and so is the top of the card",
+                      door["w"] == size[0] and door["left"] >= 0 and door["right"] <= size[0] and door["bottom"] <= size[1] and door["title"] >= 0,
+                      str(door))
                 join(page)
                 page.wait_for_function("() => document.querySelector('#video').readyState >= 2", timeout=30000)
+                page.wait_for_selector("#subPrimary:not([hidden])", timeout=5000)
                 time.sleep(1.2)
-                fits = page.evaluate("""() => {
+                fits = page.evaluate("""(width) => {
                   const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
-                  const stage = box('#stage'); const wide = [];
-                  for (const n of document.querySelectorAll('body *')) {
+                  const seen = (n) => { // not cut off by a box of its own that scrolls or hides
+                    for (let p = n.parentElement; p && p !== document.body; p = p.parentElement) {
+                      if (getComputedStyle(p).overflowX !== 'visible' || getComputedStyle(p).position === 'fixed') return false;
+                    }
+                    return true;
+                  };
+                  const wide = [...document.querySelectorAll('body *')].filter((n) => {
                     const r = n.getBoundingClientRect();
-                    if (r.width && r.right > innerWidth + 1 && getComputedStyle(n).position !== 'fixed' && !n.closest('[hidden]')) wide.push(n.id || n.className || n.tagName);
-                  }
-                  const subs = ['#subPrimary', '#subSecondary'].filter((q) => !document.querySelector(q).hidden).map(box);
-                  return { scroll: document.documentElement.scrollWidth, inner: innerWidth, wide: wide.slice(0, 5), stage, subs,
-                    inside: subs.every((s) => s.l >= stage.l - 1 && s.r <= stage.r + 1 && s.t >= stage.t - 1 && s.b <= stage.b + 1) };
-                }""")
-                check(f"{name} {size[0]}×{size[1]}: nothing runs off the side, the join button is in reach, the subtitles are on the picture",
-                      fits["scroll"] <= fits["inner"] and button[0] >= 0 and button[1] <= size[0] and fits["inside"] and len(fits["subs"]) > 0,
-                      f"{fits}; join button {button}")
+                    return r.width && r.right > width + 1 && getComputedStyle(n).position !== 'fixed' && seen(n);
+                  }).map((n) => `${n.tagName}#${n.id}.${n.className} ${Math.round(n.getBoundingClientRect().right)}`);
+                  const stage = box('#stage');
+                  const subs = ['#subPrimary', '#subSecondary'].map(box);
+                  return { scroll: document.documentElement.scrollWidth, wide: wide.slice(0, 12), stage, subs,
+                    inside: subs.every((s) => s.r > s.l && s.l >= stage.l - 1 && s.r <= stage.r + 1 && s.t >= stage.t - 1 && s.b <= stage.b + 1) };
+                }""", size[0])
+                check(f"{name}: nothing runs off the side, both subtitles are on the picture",
+                      fits["scroll"] <= size[0] and not fits["wide"] and fits["inside"], str(fits))
                 page.screenshot(path=str(shots / f"{name}.png"))
                 page.screenshot(path=str(shots / f"{name}-full.png"), full_page=True)
                 ctx.close()
