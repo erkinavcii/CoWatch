@@ -80,10 +80,8 @@ def test_the_others_hear_who_comes_goes_and_returns(monkeypatch):
         keys = ("viewer_joined", "viewer_left", "viewer_lost", "viewer_back")
         host_page = Page()
         host = ctl.room.add(host_page, "host", True)
-        await ctl.handle(ctl.room.add(Page(), "early"), {"type": "hello", "name": "Erken"})
-        assert ctl._relays == set()  # everyone comes back at once after a restart: no news
-        ctl.attendance.since -= attendance.SETTLE_S
         await ctl.handle(host, {"type": "hello", "name": "Erkin"})
+        await ctl.handle(ctl.room.add(Page(), "third"), {"type": "hello", "name": "Üçüncü", "again": True})
 
         def masha():
             page = Page()

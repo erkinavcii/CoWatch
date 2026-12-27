@@ -279,12 +279,14 @@ class Controller:
     def film_key(self) -> Optional[str]:
         return self.session.source.media_key if self.session is not None else None
 
-    async def arrived(self, client: Client, seen: object) -> None:
+    async def arrived(self, client: Client, seen: object, again: bool = False) -> None:
         """A viewer pressed "Join" or is back after a cut: the others hear it, and when the film
-        went on without them for a while, everyone can take it back to where they were."""
+        went on without them for a while, everyone can take it back to where they were. `again`: the
+        page was in the room before. When nobody here knows of it, the server has restarted (settings
+        saved) and everyone comes back at once: no news."""
         back = self.attendance.back(client.viewer or client.id, self.film_key(), self.room.current_position(), seen)
         if back is None:
-            key = None if self.attendance.settling() else "viewer_joined"
+            key = None if again else "viewer_joined"
         elif back.announce and back.missed_from is None:
             key = "viewer_back"
         else:
@@ -548,7 +550,7 @@ class Controller:
             await self.room.broadcast(self.room.members_msg())
             await self.back_to_empty_room()
             if first:
-                await self.arrived(client, msg.get("seen"))
+                await self.arrived(client, msg.get("seen"), again=msg.get("again") is True)
             await self.check_remote()
             await self.check_codecs(who=client)
         elif kind == "netstat":

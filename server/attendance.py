@@ -11,7 +11,6 @@ from typing import Optional
 TELL_AFTER_S = 6.0  # away for this long before the others hear it: a reload is back sooner
 MISSED_MIN_S = 10.0  # less film than this passed without them: nothing to go back for
 FORGET_AFTER_S = 6 * 3600.0
-SETTLE_S = 8.0  # after a restart (settings saved) everyone comes back at once: no news either
 SEEN_SLACK_S = 180.0  # how far the page's own word on where it stopped may be from ours
 
 
@@ -34,10 +33,6 @@ class Back:
 class Attendance:
     def __init__(self) -> None:
         self.gone: dict[str, Gone] = {}
-        self.since = time.monotonic()
-
-    def settling(self) -> bool:
-        return time.monotonic() - self.since < SETTLE_S
 
     def left(self, viewer: str, gone: Gone) -> None:
         self.gone[viewer] = gone

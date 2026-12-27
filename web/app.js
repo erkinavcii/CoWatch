@@ -1880,12 +1880,14 @@
   video.addEventListener('timeupdate', noteSeen);
   window.addEventListener('pagehide', saveSeen);
 
+  let beenIn = false; // this page was in the room before: after a server restart it is no news
   function sendHello () {
     S.sentHevc = codecSupport();
     send({
       type: 'hello', name: prefs.name, color: prefs.color, animal: myAnimal(),
-      mic: !!voice.mic, cam: !!voice.cam, hevc: S.sentHevc, seen: lastSeen(),
+      mic: !!voice.mic, cam: !!voice.cam, hevc: S.sentHevc, seen: lastSeen(), again: beenIn,
     });
+    beenIn = true;
   }
   const sendAv = () => send({ type: 'av', mic: !!voice.mic, cam: !!voice.cam });
   const sendRtc = (to, data) => send({ type: 'rtc', to, data });
@@ -5327,7 +5329,7 @@
   function onKicked () {
     if (S.kicked) return;
     S.kicked = true;
-    S.joined = false;
+    S.joined = false; beenIn = false;
     clearTimeout(reconnectTimer);
     closeAllPeers();
     useTrack('mic', null);
