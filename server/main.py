@@ -44,7 +44,7 @@ from .oshash import CHUNK, hash_file, hash_from_chunks
 from .presence import (ANIMALS, PALETTE, POKE_INTERVAL_S, chat_text, erase_message, hevc_caps, netstat_values,
                        no_hevc, pick_color, playback_report, point, stroke_message)
 from .presence import REPAIR_INTERVAL_S, LumaTrack, black_viewers, describe_luma, luma_sample, number
-from .room import Client, Room, now_ms
+from .room import EMPTY_PAUSE_S, Client, Room, now_ms
 from .signaling import ice_servers, rtc_data
 from .subtitles import (
     MAX_SUBTITLE_BYTES,
@@ -234,6 +234,27 @@ class Controller:
             await self.set_screen(None)
         elif self.room.share_asks.pop(client.id, None) is not None:
             await self.room.broadcast(self.room.screen_msg())
+
+    async def stop_empty_room(self) -> None:
+        """Everyone has gone (laptops closed, the browser quit) while the film played. It used to
+        run on to its end by itself, and the end forgets where the film was left; now it stops
+        where the last viewer left it."""
+        away = self.room.empty_for()
+        if away is None or away < EMPTY_PAUSE_S:
+            return
+        _, left_at = self.room.empty
+        self.room.empty = None
+        self.room.pause()
+        self.room.seek(left_at)
+        self.note_position(flush=True)
+        log.info("nobody in the room: stopped at %.1f", left_at)
+        await self.broadcast_state()
+
+    async def back_to_empty_room(self) -> None:
+        """Someone is back before that: nobody saw what played meanwhile, so it plays again."""
+        if self.room.empty_for() is not None:
+            await self.seek(self.room.empty[1])
+        self.room.empty = None
 
     def drop_dead(self, client: Client) -> None:
         """A send to this viewer failed or took longer than `room.SEND_TIMEOUT_S`: it would
@@ -461,6 +482,7 @@ class Controller:
             if "hevc" in msg:
                 self.log_hevc(client)
             await self.room.broadcast(self.room.members_msg())
+            await self.back_to_empty_room()
             await self.check_remote()
             await self.check_codecs(who=client)
         elif kind == "netstat":
@@ -1174,23 +1196,31 @@ class Controller:
             await self.status("stream_error", "error", detail=stream.log_tail(4))
 
     async def watchdog_loop(self) -> None:
-        """A screen share request nobody answers runs out; when the optional 60 s rule is on
-        (`buffer_wait == "skip"`), a client stuck buffering for too long no longer holds the room."""
+        """A screen share request nobody answers runs out; a room everyone has left stops playing;
+        when the optional 60 s rule is on (`buffer_wait == "skip"`), a client stuck buffering for
+        too long no longer holds the room."""
         while True:
             await asyncio.sleep(1)
-            expired = self.room.expired_share_asks()
-            if expired:
-                for client_id in expired:
-                    self.room.share_asks.pop(client_id, None)
-                await self.room.broadcast(self.room.screen_msg())
-            if cfg.buffer_wait == "skip":
-                for client in self.room.expired_buffering():
-                    log.info("ignoring buffering client %s", client.name)
-                    since = client.buffering_since
-                    if self.room.release_buffering(client):
-                        self.log_buffering(client, {}, since, released=True)
-                        await self.broadcast_state()
-                        await self.room.broadcast(self.room.members_msg())
+            try:
+                await self._watch_room()
+            except Exception:  # one bad moment must not end the watch for the rest of the evening
+                log.exception("watchdog loop")
+
+    async def _watch_room(self) -> None:
+        expired = self.room.expired_share_asks()
+        if expired:
+            for client_id in expired:
+                self.room.share_asks.pop(client_id, None)
+            await self.room.broadcast(self.room.screen_msg())
+        await self.stop_empty_room()
+        if cfg.buffer_wait == "skip":
+            for client in self.room.expired_buffering():
+                log.info("ignoring buffering client %s", client.name)
+                since = client.buffering_since
+                if self.room.release_buffering(client):
+                    self.log_buffering(client, {}, since, released=True)
+                    await self.broadcast_state()
+                    await self.room.broadcast(self.room.members_msg())
 
     async def throttle_loop(self) -> None:
         """Slow the torrent down once ffmpeg is far ahead of playback, so the

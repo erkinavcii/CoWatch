@@ -167,3 +167,31 @@ def test_a_hidden_pointer_is_not_overtaken_by_an_older_position():
     got = asyncio.run(scenario())
     assert got[-1] == {"type": "cursor", "from": "a", "hidden": True}
     assert not any(m.get("x") == 0.5 for m in got)
+
+
+def test_the_room_remembers_when_and_where_the_last_viewer_left(clock):
+    room = Room()
+    host, friend, ghost = room.add(None), room.add(None), room.add(None)
+    host.joined = friend.joined = True  # the ghost never pressed "Join"
+    room.seek(100)
+    room.play()
+    clock(5)
+    room.remove(host.id)
+    assert room.empty is None and room.empty_for() is None  # the friend still watches
+    clock(5)
+    room.remove(friend.id)
+    assert room.empty[1] == pytest.approx(110) and room.empty_for() is not None
+    clock(60)
+    assert room.empty[1] == pytest.approx(110)
+    room.pause()
+    assert room.empty_for() is None  # a paused film loses nothing
+
+
+def test_another_film_forgets_the_empty_room(clock):
+    room = Room()
+    viewer = room.add(None)
+    viewer.joined = True
+    room.play()
+    room.remove(viewer.id)
+    room.reset()
+    assert room.empty is None

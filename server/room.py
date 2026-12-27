@@ -34,6 +34,7 @@ BUFFER_TIMEOUT_S = 20.0  # when BUFFER_WAIT=skip, a viewer waited for longer no 
 # ...and its stalls do not stop the room for this long after that: it used to stall again a few
 # seconds later and pause everyone again, every half minute. "Ready again" is still taken.
 BUFFER_GRACE_S = 60.0
+EMPTY_PAUSE_S = 10.0  # nobody left in the room for this long: the film stops where the last one left
 SHARE_ASK_TIMEOUT_S = 30.0  # a screen share request nobody answers counts as declined
 SEND_TIMEOUT_S = 10.0  # a message that takes longer to reach a viewer: that connection is dead
 
@@ -122,6 +123,7 @@ class Room:
         self.rate = 1.0
         self.loading = False  # server is restarting the stream
         self.paused_by: Optional[dict] = None  # {id, name} of who paused, for "Masha paused"
+        self.empty: Optional[tuple[float, float]] = None  # (monotonic, film seconds) when the last viewer left
         self.seq = 0
 
     # ---- time -------------------------------------------------------------
@@ -188,6 +190,7 @@ class Room:
         self.position = 0.0
         self.updated_at = now_ms()
         self.loading = False
+        self.empty = None
         for client in self.clients.values():
             client.buffering_since = None
             client.buffering_ignored_until = 0.0
@@ -210,8 +213,18 @@ class Room:
         was_buffering = client.buffering
         if was_buffering:
             self._freeze()
+        at = self.current_position()
         del self.clients[client_id]
+        if client.joined and not any(c.joined for c in self.clients.values()):
+            self.empty = (time.monotonic(), at)
         return self._changed() if was_buffering else False
+
+    def empty_for(self) -> Optional[float]:
+        """Seconds since the last viewer left a playing room, or None. Pages still on the join
+        screen show no film, so they do not count."""
+        if self.empty is None or not self.playing:
+            return None
+        return time.monotonic() - self.empty[0]
 
     def is_trusted(self, client: Client) -> bool:
         return client.host or self.is_cohost(client.viewer)
