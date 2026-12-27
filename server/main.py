@@ -645,6 +645,17 @@ class Controller:
         await self.seek(self.room.current_position())
 
     async def _restart_loop(self, session: MediaSession) -> None:
+        """Until no seek is left. Telling everyone at the end takes a while when a viewer's link is
+        slow, and a seek of that moment still finds this task running and only leaves its target:
+        so it is looked for once more, with nothing awaited between that and the end."""
+        while True:
+            await self._restart_until_done(session)
+            if self.restart_target is None or session is not self.session:
+                return
+            self.room.set_loading(True)
+            await self.broadcast_state()
+
+    async def _restart_until_done(self, session: MediaSession) -> None:
         try:
             while self.restart_target is not None and session is self.session:
                 target = self.restart_target
