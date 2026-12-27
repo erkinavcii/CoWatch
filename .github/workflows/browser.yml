@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [two_viewers, film_night, film_file, voice_camera, next_episode, room_options, setup_wizard, slow_link]
+        script: [two_viewers, film_night, film_file, voice_camera, next_episode, room_options, auto_subs, setup_wizard, slow_link]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
