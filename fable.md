@@ -308,4 +308,9 @@ Aşağıdaki maddeler kodlandı ve birim/tarayıcı testleriyle doğrulandı:
   - `OPT-3` (`server/media.py`): `channels > 2` (5.1/7.1) ses izlerinde merkez diyalog kanalını (`FC`) koruyan `SURROUND_DOWNMIX` (`pan=stereo|FL<0.5*FC+...`) filtresi.
   - `OPT-4` (`server/translate.py`, `server/torrent_client.py`, `server/addons.py`): `BRIEF_PROMPT` için `BRIEF_MAX_LINES = 240` (`80` baş + `160` eşit aralıklı örnekleme), çeviri / torrent yardımcısı / eklenti mağazasında paylaşılan `httpx.AsyncClient` ve eklenti sorgularında `asyncio.gather` paralelliği.
 
+### Uygulanan 2. dalga — kalan Orta maddeler (27 Aralık)
 
+- **Düzeltildi:** duran odanın `buffering` ile geri sarması; `extract_embedded` ve `api_media_next` yarışları; `DELETE /api/subtitles` yetkisi; film değişince atılan ya da bir parça yüzünden yanan çeviri; `url_hash`'in ve eklenti cevabının belleğe tamamen inmesi; `ThumbStore._run` iptali; `align.intervals`'taki uzun tek satır; gizli klasörden film açma; `tray.py`'nin log ve `GetLastError` sorunları; `public()`'in yanlış kipi; ekran paylaşımının sessiz kalması; yutulan `waiting`; eksik altı hata metni; `watchdog_loop`'un `try/except`'i.
+- **Listede olmayıp bulunanlar:** boş odada kendi kendine biten film, yeniden başlatma biterken kaybolan sarma, küçük telefonda ulaşılamayan "Katıl", "forced" altyazının seçilmesi, oda anahtarının loga yazılması, "Sonraki bölüm" kartının bazen çıkmaması.
+- **Uygulanmadı:** `[S1E204F5]` bir CRC32 olamaz (`S` onaltılık değil), kural aynı kaldı. Eklenti adreslerinde yerel ağ engeli yok: adresi sadece host ekleyebiliyor. OpenSubtitles araması `MEDIA_CONTROL=trusted` iken de herkese açık (kota host'un).
+- **Yapıldı (yol haritası):** `ÖZ-1` filmin sesine göre hizalama.
