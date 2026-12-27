@@ -43,8 +43,8 @@ button, input, select { font: inherit; color: inherit; }
 .lang-select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 
 /* ---- layout ---- */
-.layout { max-width: 1400px; margin: 0 auto; padding: 16px; display: grid; gap: 16px; }
-.cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; }
+.layout { max-width: 1400px; margin: 0 auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.cards { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); align-items: start; }
 
 /* ---- stage ---- */
 .stage {
@@ -547,8 +547,14 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
 #osOff a { color: var(--accent); }
 
 /* ---- join overlay ---- */
-.overlay { position: fixed; inset: 0; z-index: 50; background: rgba(5, 6, 8, .86); display: grid; place-items: center; padding: 16px; }
-.join-card { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+/* Centred by the card's own margins, not by `place-items: center`: a card taller than the window (a
+   small phone, or one on its side) then starts at the top and scrolls, instead of losing both ends. */
+.overlay {
+  position: fixed; inset: 0; z-index: 50; background: rgba(5, 6, 8, .86); display: grid; place-items: start center; padding: 16px;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.join-card { width: min(380px, 100%); margin: auto 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+.join-card .big { position: sticky; bottom: 0; z-index: 1; } /* "Join" stays in reach while the card scrolls */
 .join-card h1 { margin: 0; font-size: 26px; }
 .join-sub { color: var(--muted); margin: 2px 0 10px; }
 .join-notice { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(255, 107, 107, .12); color: #ff8a8a; }
@@ -761,7 +767,7 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
 @media (max-width: 640px) {
   .layout { padding: 0 0 16px; }
   .stage { border-radius: 0; }
-  .cards { padding: 0 12px; grid-template-columns: 1fr; }
+  .cards { padding: 0 12px; grid-template-columns: minmax(0, 1fr); } /* 1fr alone grows with a long line or select */
   .top { padding: 8px 12px; gap: 8px; }
   .film-title { display: none; }
   .bar .volume { display: none; }
