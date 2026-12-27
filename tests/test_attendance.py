@@ -1,5 +1,6 @@
 """Who came, went and was cut off (server/attendance.py and main.Controller around it)."""
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -31,7 +32,7 @@ def test_a_reload_is_not_told_and_a_longer_absence_once(clock):
     assert (back.announce, back.missed_from) == (False, None)
     room.left("masha", Gone("Masha", "film1", 63.0, lost=True, since=1003.0))
     clock(7)
-    assert [g.name for g in room.due()] == ["Masha"] and room.due() == []
+    assert [(v, g.name) for v, g in room.due()] == [("masha", "Masha")] and room.due() == []
     assert room.back("masha", "film1", 70.0).announce
     assert room.back("masha", "film1", 70.0) is None  # a stranger again: nothing is kept twice
 
@@ -126,6 +127,130 @@ def test_the_others_hear_who_comes_goes_and_returns(monkeypatch):
         await settle()
         assert len(host_page.heard(*keys)) == 2
         ctl.session = None
+
+    asyncio.run(run())
+
+
+def hold_room(monkeypatch, drop_wait="wait"):
+    """A playing room at 60 s with Erkin in it, and `join`, `lose` and `tick` for the others."""
+    monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, drop_wait=drop_wait))
+    ctl = main.Controller()
+    source = type("Source", (), {"media_key": "film1"})()
+    stream = type("Stream", (), {"id": "s"})()
+    ctl.session = type("Session", (), {
+        "source": source, "stream": stream, "duration": 3000.0, "set_viewers_hevc": lambda *_: False,
+        "can_serve": lambda *_a, **_k: True})()
+
+    async def nothing(*_args, **_kwargs):
+        pass
+    for name in ("check_remote", "check_codecs"):
+        monkeypatch.setattr(ctl, name, nothing)
+
+    async def join(name, **more):
+        page = Page()
+        client = ctl.room.add(page, name.lower())
+        await ctl.handle(client, {"type": "hello", "name": name, **more})
+        return page, client
+
+    async def lose(client, how="lost", tell=True):
+        await ctl.leave(client, how)
+        if tell:
+            ctl.attendance.gone[client.viewer].since -= attendance.TELL_AFTER_S
+            await ctl._watch_room()
+        await asyncio.gather(*ctl._relays)
+    ctl.room.seek(60)
+    return ctl, join, lose
+
+
+def test_the_film_waits_for_a_lost_viewer_when_that_is_chosen(monkeypatch):
+    async def run():
+        ctl, join, lose = hold_room(monkeypatch)
+        room = ctl.room
+        erkin_page, erkin = await join("Erkin")
+        _, masha = await join("Masha")
+        room.play()
+        await lose(masha, tell=False)
+        await ctl._watch_room()
+        assert room.playing  # it may be a reload: not yet
+        ctl.attendance.gone["masha"].since -= attendance.TELL_AFTER_S
+        room.position += 7  # what the others saw meanwhile
+        await ctl._watch_room()
+        state = [m for m in erkin_page.got if m["type"] == "state"][-1]
+        assert not state["playing"] and state["awaited"] == ["Masha"] and state["position"] == pytest.approx(60, abs=0.5)
+
+        # Back: it goes on by itself, from where her page had stopped when that was well before.
+        page, masha = await join("Masha", seen={"at": 41.0, "mediaKey": "film1"})
+        await asyncio.gather(*ctl._relays)
+        assert room.playing and room.held == {} and room.current_position() == pytest.approx(41, abs=0.5)
+        assert [m for m in page.got + erkin_page.got if m["type"] == "returned"] == []  # nothing missed
+        assert erkin_page.heard("viewer_back") == [("viewer_back", "Masha")]
+
+        # Two are cut off: it goes on when both are here. Moved meanwhile, it stays where it was moved.
+        _, ivan = await join("Ivan")
+        await lose(masha)
+        await lose(ivan)
+        assert room.state_msg()["awaited"] == ["Masha", "Ivan"]
+        await ctl.handle(erkin, {"type": "seek", "position": 500})
+        assert not room.playing and room.held
+        _, masha = await join("Masha", seen={"at": 41.0, "mediaKey": "film1"})
+        assert not room.playing and room.state_msg()["awaited"] == ["Ivan"]
+        _, ivan = await join("Ivan")
+        assert room.playing and room.current_position() == pytest.approx(500, abs=0.5)
+
+        # Whoever does not want to wait presses play; then the return is as without the setting.
+        await lose(masha)
+        assert not room.playing
+        await ctl.handle(erkin, {"type": "play"})
+        assert room.playing and room.held == {} and room.state_msg()["awaited"] == []
+        _, masha = await join("Masha")
+        assert room.playing
+
+        # A closed page is no cut, a paused film stays paused, another film waits for nobody.
+        await lose(masha, how="left")
+        assert room.playing and room.held == {}
+        _, masha = await join("Masha")
+        room.pause()
+        await lose(masha)
+        assert room.held == {}
+        _, masha = await join("Masha")
+        assert not room.playing
+        room.play()
+        await lose(masha)
+        assert room.held
+        room.reset()
+        assert room.held == {} and room.state_msg()["awaited"] == []
+        ctl.session = None
+
+    asyncio.run(run())
+
+
+def test_nobody_waits_without_the_setting_or_in_an_empty_room(monkeypatch):
+    async def run():
+        ctl, join, lose = hold_room(monkeypatch, drop_wait="go")
+        await join("Erkin")
+        _, masha = await join("Masha")
+        ctl.room.play()
+        await lose(masha)
+        assert ctl.room.playing and ctl.room.held == {}
+
+        ctl, join, lose = hold_room(monkeypatch)
+        _, erkin = await join("Erkin")
+        _, masha = await join("Masha")
+        ctl.room.play()
+        await lose(erkin, tell=False)  # the host's own network: everyone is cut off at once
+        await lose(masha)
+        assert ctl.room.held == {}
+
+        # Those who waited went home: the film does not start for the one who comes back alone.
+        ctl, join, lose = hold_room(monkeypatch)
+        _, erkin = await join("Erkin")
+        _, masha = await join("Masha")
+        ctl.room.play()
+        await lose(masha)
+        assert ctl.room.held
+        await lose(erkin, how="left")
+        await join("Masha")
+        assert not ctl.room.playing and ctl.room.held == {}
 
     asyncio.run(run())
 

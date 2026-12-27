@@ -40,13 +40,13 @@ class Attendance:
     def forget(self, viewer: str) -> None:
         self.gone.pop(viewer, None)
 
-    def due(self) -> list[Gone]:
-        """Those away long enough to say so now, each once."""
+    def due(self) -> list[tuple[str, Gone]]:
+        """Those away long enough to say so now, each once, with their viewer id."""
         now = time.monotonic()
         for viewer in [v for v, g in self.gone.items() if now - g.since > FORGET_AFTER_S]:
             del self.gone[viewer]
-        due = [g for g in self.gone.values() if not g.told and now - g.since >= TELL_AFTER_S]
-        for gone in due:
+        due = [(v, g) for v, g in self.gone.items() if not g.told and now - g.since >= TELL_AFTER_S]
+        for _, gone in due:
             gone.told = True
         return due
 

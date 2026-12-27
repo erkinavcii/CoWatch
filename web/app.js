@@ -3486,6 +3486,7 @@
     setRadio('quality', pick('quality', cur.maxCopyKbps ? 'manual' : 'original'));
     el.qualityMbps.value = locked.has('quality') && cur.maxCopyKbps ? cur.maxCopyKbps / 1000 : v.qualityMbps;
     setRadio('bufferWait', pick('bufferWait', cur.bufferWait));
+    setRadio('dropWait', pick('dropWait', cur.dropWait));
     SH.dirs = [...pick('libraryDirs', cur.libraryDirs)];
     setRadio('mediaControl', pick('mediaControl', cur.mediaControl));
     el.osApiKey.value = pick('osApiKey', cur.osApiKey);
@@ -3596,7 +3597,7 @@
   function settingsBody () {
     const body = {
       connection: radio('connection'), quality: radio('quality'), qualityMbps: Number(el.qualityMbps.value) || 8,
-      bufferWait: radio('bufferWait') || 'wait',
+      bufferWait: radio('bufferWait') || 'wait', dropWait: radio('dropWait') || 'go',
       libraryDirs: SH.dirs, mediaControl: radio('mediaControl'), port: Number(el.port.value) || 0,
       torrentUploadLimit: Math.max(0, Number(el.torrentUploadLimit.value) || 0), iceServers: el.iceServers.value,
       osApiKey: el.osApiKey.value.trim(), osUsername: el.osUsername.value.trim(),
@@ -5424,6 +5425,8 @@
         text = t('waiting_for', { names: names.join(', ') || '…' });
       } else if (S.autoplayBlocked && S.joined) {
         text = t('autoplay_blocked'); clickable = true;
+      } else if (!S.room.playing && S.room.awaited && S.room.awaited.length) { // cut off, and the film waits (DROP_WAIT)
+        text = t('waiting_lost', { names: S.room.awaited.join(', ') }); note = true;
       } else if (!S.room.playing && S.room.pausedBy && S.room.pausedBy.id !== S.clientId) {
         text = t('paused_by', { name: S.room.pausedBy.name }); note = true;
       }

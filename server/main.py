@@ -34,7 +34,7 @@ from starlette.websockets import WebSocketState
 from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key, subtitle_lang
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
 from . import align, episodes, filepicker, library, netpanel, onboarding, speech, stremio, tailscale, translate, updates
-from .attendance import Attendance, Gone
+from .attendance import Attendance, Back, Gone
 from .awake import KeepAwake
 from .version import VERSION
 from .positions import PositionStore
@@ -284,7 +284,11 @@ class Controller:
         went on without them for a while, everyone can take it back to where they were. `again`: the
         page was in the room before. When nobody here knows of it, the server has restarted (settings
         saved) and everyone comes back at once: no news."""
-        back = self.attendance.back(client.viewer or client.id, self.film_key(), self.room.current_position(), seen)
+        viewer = client.viewer or client.id
+        back = self.attendance.back(viewer, self.film_key(), self.room.current_position(), seen)
+        if viewer in self.room.held:
+            await self.lost_one_back(viewer, back.missed_from if back is not None else None)
+            back = Back(announce=True)  # nothing was missed: no card, only the news
         if back is None:
             key = None if again else "viewer_joined"
         elif back.announce and back.missed_from is None:
@@ -299,6 +303,29 @@ class Controller:
             await self.tell_viewers({"type": "returned", "id": client.id, "name": client.name,
                                      "at": round(back.missed_from, 1), "mediaKey": self.film_key(),
                                      "missed": round(self.room.current_position() - back.missed_from)})
+
+    async def wait_for_lost(self, viewer: str, gone: Gone) -> None:
+        """DROP_WAIT=wait: the film stops where this viewer was cut off (as for a stall: at most
+        10 s back, and never to before the last seek) and goes on by itself when they are back.
+        Whoever does not want to wait presses play."""
+        if gone.film is None or gone.film != self.film_key() or not any(c.joined for c in self.room.clients.values()):
+            return
+        now_at = self.room.current_position()
+        earliest = max(now_at - 10, self.jumped_to - 0.5)
+        if self.room.hold(viewer, gone.name, gone.at if earliest <= gone.at < now_at else now_at):
+            log.info("waiting for %s at %.1f", gone.name, self.room.position)
+            await self.broadcast_state()
+
+    async def lost_one_back(self, viewer: str, missed_from: Optional[float]) -> None:
+        """Someone the film stands still for is here again: when they were the last one it goes on,
+        from where their page had stopped, if that was well before (a cut is noticed late)."""
+        self.room.held.pop(viewer, None)
+        if not self.room.held:
+            if missed_from is not None and abs(self.room.position - self.room.held_at) < 0.5:
+                await self.seek(missed_from)
+            if len({c.viewer or c.id for c in self.room.clients.values() if c.joined}) > 1:
+                self.room.play()
+        await self.broadcast_state()
 
     async def stop_empty_room(self) -> None:
         """Everyone has gone (laptops closed, the browser quit) while the film played. It used to
@@ -1331,9 +1358,11 @@ class Controller:
             await self.room.broadcast(self.room.screen_msg())
         await self.stop_empty_room()
         self.awake.watch(self.room.playing, any(c.joined for c in self.room.clients.values()))
-        for gone in self.attendance.due():
+        for viewer, gone in self.attendance.due():
             await self.tell_viewers({"type": "status", "key": "viewer_lost" if gone.lost else "viewer_left",
                                      "level": "info", "params": {"name": gone.name}})
+            if gone.lost and cfg.drop_wait == "wait":
+                await self.wait_for_lost(viewer, gone)
         if cfg.buffer_wait == "skip":
             for client in self.room.expired_buffering():
                 log.info("ignoring buffering client %s", client.name)
@@ -1830,6 +1859,7 @@ class SettingsBody(BaseModel):
     quality: Literal[CHOICES["quality"]]
     qualityMbps: float = Field(ge=1, le=200)
     bufferWait: Literal[CHOICES["bufferWait"]] = "wait"
+    dropWait: Literal[CHOICES["dropWait"]] = "go"
     libraryDirs: list[str] = Field(max_length=50)
     mediaControl: Literal[CHOICES["mediaControl"]]
     port: int = Field(ge=1024, le=65535)
@@ -1896,7 +1926,7 @@ async def api_settings(request: Request):
         # what runs now: for the locked choices, the value from .env
         "current": {
             "connection": cfg.connection, "maxCopyKbps": cfg.max_copy_kbps, "transcodeKbps": cfg.transcode_kbps,
-            "bufferWait": cfg.buffer_wait,
+            "bufferWait": cfg.buffer_wait, "dropWait": cfg.drop_wait,
             "libraryDirs": [str(d) for d in cfg.library_dirs], "mediaControl": cfg.media_control,
             "port": cfg.port, "torrentUploadLimit": cfg.torrent_upload_limit, "iceServers": cfg.ice_servers,
             "osApiKey": cfg.os_api_key, "osUsername": cfg.os_username,
