@@ -611,10 +611,16 @@ def run(headed: bool) -> None:
                 ok("no sender limit was rejected (setParameters) in any window")
                 print("\nall good")
             except Exception:
+                shots = Path(os.environ.get("E2E_SHOTS") or work)
+                shots.mkdir(parents=True, exist_ok=True)
                 for name, page in (("host", host), ("guest", guest)):
-                    shot = work / f"{name}.png"
+                    shot = shots / f"{name}.png"
                     page.screenshot(path=str(shot))
                     print(f"  screenshot: {shot}")
+                    print("  screen menu:", page.evaluate("""() => { const m = document.querySelector('#screenMenu');
+                      return [m.hidden, document.querySelector('#screenStats').textContent,
+                              document.querySelector('#screenVideo').videoWidth]; }"""))
+                    print("  page:", page.evaluate("JSON.stringify([cowatchDebug().screen, cowatchDebug().voice])"))
                 raise
             finally:
                 browser.close()

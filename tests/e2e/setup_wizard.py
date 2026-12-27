@@ -165,7 +165,14 @@ def run(headed: bool) -> None:
                   + " " + page.evaluate("document.querySelector('#setupBar').style.width"))
             page.click("#setupNext")
             page.wait_for_selector("#setupOverlay", state="hidden")
-            done = json.loads((data / "setup.json").read_text(encoding="utf-8"))
+            deadline = time.monotonic() + 5  # the page closes the wizard first and tells the server after
+            done = None
+            while done != {"done": True} and time.monotonic() < deadline:
+                time.sleep(0.1)
+                try:
+                    done = json.loads((data / "setup.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
             check("finishing marks it done", done == {"done": True}, str(done))
 
             # the tour waits for the join screen, then goes over the page

@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [two_viewers, film_file, voice_camera, next_episode, setup_wizard, slow_link]
+        script: [two_viewers, film_night, film_file, voice_camera, next_episode, setup_wizard, slow_link]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,3 +36,12 @@ jobs:
       - run: python tests/e2e/${{ matrix.script }}.py
         env:
           PYTHONIOENCODING: utf-8
+          E2E_SHOTS: ${{ github.workspace }}/shots
+      # The pictures the script took (film_night.py: phone and desktop screens; voice_camera.py: when it fails).
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.script }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 14
