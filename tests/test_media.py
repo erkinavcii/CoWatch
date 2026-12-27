@@ -467,6 +467,9 @@ def test_hevc_copy_decision_and_fallback_gates():
     session.stream = _Stream(session)
     assert session.mode == "transcode" and session.hevc_blocker == "Erkin"
     assert session.set_viewers_hevc([ten_ok]) and session.mode == "copy" and session.hevc_blocker is None
+    # The page hears what plays now, not what the next stream will be: a picture that stops in a
+    # converted stream must not count against this browser's HEVC.
+    assert session.public()["mode"] == "transcode" and session.public()["modeReason"] is None
     assert session.plan_for(2) == ("copy", None) and session.plan_for(5) == ("transcode", 1500)
 
 

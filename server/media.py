@@ -1154,6 +1154,10 @@ class MediaSession:
     def public(self) -> dict:
         audio = self.audio or {}
         stream = self.stream
+        # What plays now: when someone who can play HEVC joins, the session may already want the
+        # next stream to be a copy, while this one is still converted.
+        mode = stream.mode if stream else self.mode
+        converting = mode == "transcode"
         return {
             "streamId": stream.id if stream else None,
             "url": f"/hls/{stream.id}/index.m3u8" if stream else None,
@@ -1164,14 +1168,14 @@ class MediaSession:
             "mediaKey": self.source.media_key,
             "content": {"type": self.source.content_type, "id": self.source.content_id}
             if self.source.content_id else None,
-            "mode": self.mode,
-            "modeReason": self.mode_reason,
+            "mode": mode,
+            "modeReason": self.mode_reason if mode == self.mode else None,
             "hevcBlocker": self.hevc_blocker,
             # The number of viewers over Funnel when it lowered the bitrate or made it convert, else None.
             "funnelViewers": self.remote if self.remote and self.plan_for(self.remote) != self.plan_for(0) else None,
-            "encoder": self.encoder if self.mode == "transcode" else None,
-            "decoder": self.hwaccel if self.mode == "transcode" else None,
-            "toneMap": self.tonemap if self.mode == "transcode" else None,
+            "encoder": self.encoder if converting else None,
+            "decoder": self.hwaccel if converting else None,
+            "toneMap": self.tonemap if converting else None,
             "hdr": hdr_kind(self.info),
             "videoCodec": self.info.video_codec,
             "width": self.info.video.get("width"),
