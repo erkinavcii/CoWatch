@@ -326,6 +326,7 @@
       case 'media': applyMedia(msg.media); keepRetune(); break;
       case 'retune': onRetune(msg); break;
       case 'resumed': onResumed(msg); break;
+      case 'returned': onReturned(msg); break;
       case 'progress': S.progress = msg; renderMediaInfo(); break;
       case 'subtitles': applyTracks(msg.tracks || []); break;
       case 'status': onStatus(msg); break;
@@ -1836,11 +1837,36 @@
   const loud = new Map(); // member id -> { since, last }: when they started, and last were, loud
   const speaking = new Set();
 
+  // ---- how far I have watched: when I was cut off and am back, the server compares it with the
+  // room, and everyone may go back to it (onReturned). The player goes on from what it has in hand
+  // while the link is dead, so only that much counts: a jump to the room's place does not.
+  const SEEN_KEY = 'cowatch.seen.v1';
+  const SEEN_EVERY_MS = 5000;
+  const seen = { now: null, savedAt: 0 };
+  function noteSeen () {
+    if (!S.joined || !S.media || video.paused || video.seeking || video.readyState < 3) return;
+    const at = filmTime(); const mediaKey = S.media.mediaKey; const now = performance.now();
+    const heard = S.connected && (unanswered === null || now - unanswered < 5000);
+    if (!heard && seen.now && seen.now.mediaKey === mediaKey && Math.abs(at - seen.now.at) > 3) return;
+    seen.now = { at: Math.round(at * 10) / 10, mediaKey };
+    if (now - seen.savedAt > SEEN_EVERY_MS) saveSeen();
+  }
+  function saveSeen () { // for a page that is closed or reloaded meanwhile
+    seen.savedAt = performance.now();
+    try { if (seen.now) localStorage.setItem(SEEN_KEY, JSON.stringify(seen.now)); } catch { /* private mode */ }
+  }
+  function lastSeen () {
+    if (seen.now) return seen.now;
+    try { return JSON.parse(localStorage.getItem(SEEN_KEY)) || undefined; } catch { return undefined; }
+  }
+  video.addEventListener('timeupdate', noteSeen);
+  window.addEventListener('pagehide', saveSeen);
+
   function sendHello () {
     S.sentHevc = codecSupport();
     send({
       type: 'hello', name: prefs.name, color: prefs.color, animal: myAnimal(),
-      mic: !!voice.mic, cam: !!voice.cam, hevc: S.sentHevc,
+      mic: !!voice.mic, cam: !!voice.cam, hevc: S.sentHevc, seen: lastSeen(),
     });
   }
   const sendAv = () => send({ type: 'av', mic: !!voice.mic, cam: !!voice.cam });
@@ -2685,7 +2711,7 @@
       }
     }
     retuneCard();
-    nextCard(); resumeCard();
+    nextCard(); resumeCard(); returnedCard();
     el.shareAsks.hidden = !el.shareAsks.children.length;
   }
 
@@ -3144,6 +3170,7 @@
     const film = m ? m.mediaKey : null;
     if (film !== NEXT.film) { NEXT.film = film; NEXT.dismissed = null; }
     if (RESUMED.ask && m && Math.abs(expectedPosition() - RESUMED.ask.at) > 5) { RESUMED.ask = null; renderShareAsks(); }
+    if (RETURNED.ask && m && expectedPosition() - RETURNED.ask.at < 5) { RETURNED.ask = null; renderShareAsks(); } // taken back
     const near = !!m && m.duration > 0 && expectedPosition() >= m.duration - Math.min(NEXT_OFFER_S, m.duration / 4);
     const key = near && canOpenNext() && NEXT.dismissed !== m.mediaKey ? m.mediaKey : null;
     if (key !== NEXT.offeredFor) { NEXT.offeredFor = key; renderShareAsks(); }
@@ -3170,6 +3197,27 @@
     card.dataset.resume = '1';
     const close = () => { RESUMED.ask = null; renderShareAsks(); };
     cardButtons(card, [[t('resume_ok'), 'ghost', close], [t('resume_restart'), 'primary', () => { close(); seekTo(0); }]]);
+  }
+
+  // ---- someone was cut off and the film went on: everyone may take it back to where they were.
+  // The card goes by itself, also when the room is taken near that place.
+  const RETURNED = { ask: null, timer: null };
+  function onReturned (msg) {
+    RETURNED.ask = { ...msg, at: Number(msg.at) || 0 };
+    clearTimeout(RETURNED.timer);
+    RETURNED.timer = setTimeout(() => { RETURNED.ask = null; renderShareAsks(); }, 30000);
+    renderShareAsks();
+  }
+  function returnedCard () {
+    const ask = RETURNED.ask;
+    if (!ask) return;
+    if (!S.media || S.media.mediaKey !== ask.mediaKey) { RETURNED.ask = null; return; }
+    const params = { name: ask.name, at: fmtTime(ask.at), missed: fmtTime(ask.missed) };
+    const card = shareCard(t(ask.id === S.clientId ? 'returned_me' : 'returned_other', params));
+    card.dataset.returned = '1';
+    const close = () => { RETURNED.ask = null; renderShareAsks(); };
+    cardButtons(card, [[t('returned_stay'), 'ghost', close],
+      [t('returned_go'), 'primary', () => { close(); seekTo(ask.at - 2); }]]);
   }
 
   // ---------------------------------------------------------------- film folders

@@ -34,6 +34,7 @@ from starlette.websockets import WebSocketState
 from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key, subtitle_lang
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
 from . import align, episodes, filepicker, library, netpanel, onboarding, stremio, tailscale, translate, updates
+from .attendance import Attendance, Gone
 from .version import VERSION
 from .positions import PositionStore
 from .thumbs import ThumbMaker, ThumbStore
@@ -127,6 +128,7 @@ class Controller:
         self.tasks: list[asyncio.Task] = []
         self._relays: set[asyncio.Task] = set()
         self.screen_paused = False  # the film was paused for a screen share: it goes on afterwards
+        self.attendance = Attendance()  # who left or was cut off, until they are back (attendance.py)
         self.translating: dict[str, str] = {}  # film -> the language of its translation running now
         self.aligning: Optional[str] = None  # the subtitle being aligned now (server/align.py)
         self.open_task: Optional[asyncio.Task] = None  # the film being opened, to cancel
@@ -224,10 +226,29 @@ class Controller:
         self._relays.add(task)
         task.add_done_callback(self._relays.discard)
 
-    async def leave(self, client: Client) -> None:
-        """A viewer goes: the connection closed, or the host removed them. Twice is harmless."""
+    async def tell_viewers(self, msg: dict, exclude: Optional[Client] = None) -> None:
+        """To those watching, not to pages still on the join screen."""
+        for member in list(self.room.clients.values()):
+            if member.joined and member is not exclude:
+                self._relay_to(member, msg)
+
+    def _here(self, client: Client) -> bool:
+        """This viewer is in the room with another tab, too."""
+        return bool(client.viewer) and any(c.joined and c is not client and c.viewer == client.viewer
+                                           for c in self.room.clients.values())
+
+    async def leave(self, client: Client, how: str = "left") -> None:
+        """A viewer goes. `how`: "left" (closed the page), "lost" (cut off) or "removed" (by the
+        host, who knows). Twice is harmless."""
         if client.id not in self.room.clients:
             return
+        if client.joined and not self._here(client):
+            viewer = client.viewer or client.id
+            if how == "removed":
+                self.attendance.forget(viewer)
+            else:  # the others hear it after a moment, unless it was only a reload (_watch_room)
+                self.attendance.left(viewer, Gone(client.name, self.film_key(), self.room.current_position(),
+                                                  lost=how == "lost"))
         changed = self.room.remove(client.id)
         self.luma.pop(client.id, None)  # its picture no longer counts for the others
         await self.room.broadcast(self.room.members_msg())
@@ -237,6 +258,28 @@ class Controller:
             await self.set_screen(None)
         elif self.room.share_asks.pop(client.id, None) is not None:
             await self.room.broadcast(self.room.screen_msg())
+
+    def film_key(self) -> Optional[str]:
+        return self.session.source.media_key if self.session is not None else None
+
+    async def arrived(self, client: Client, seen: object) -> None:
+        """A viewer pressed "Join" or is back after a cut: the others hear it, and when the film
+        went on without them for a while, everyone can take it back to where they were."""
+        back = self.attendance.back(client.viewer or client.id, self.film_key(), self.room.current_position(), seen)
+        if back is None:
+            key = "viewer_joined"
+        elif back.announce and back.missed_from is None:
+            key = "viewer_back"
+        else:
+            key = None  # a reload nobody noticed, or the card below says it
+        if key is not None:
+            await self.tell_viewers({"type": "status", "key": key, "level": "info", "params": {"name": client.name}},
+                                    exclude=client)
+        if back is not None and back.missed_from is not None:
+            log.info("%s is back and missed %.0f s", client.name, self.room.current_position() - back.missed_from)
+            await self.tell_viewers({"type": "returned", "id": client.id, "name": client.name,
+                                     "at": round(back.missed_from, 1), "mediaKey": self.film_key(),
+                                     "missed": round(self.room.current_position() - back.missed_from)})
 
     async def stop_empty_room(self) -> None:
         """Everyone has gone (laptops closed, the browser quit) while the film played. It used to
@@ -268,7 +311,7 @@ class Controller:
             return  # gone already (kicked, or the connection closed)
 
         async def drop() -> None:
-            await self.leave(client)
+            await self.leave(client, "lost")
             try:
                 await asyncio.wait_for(client.ws.close(code=DEAD_CLOSE), timeout=5)
             except Exception:
@@ -282,7 +325,7 @@ class Controller:
         """The host removes someone, usually a ghost: a page left open on a phone, or a join
         that never finished while the server was slow. They go from the room at once; the page,
         if it is still there, is told so and does not reconnect by itself."""
-        await self.leave(target)
+        await self.leave(target, "removed")
 
         async def close() -> None:  # a dead connection may take a while: not on the host's turn
             await target.send({"type": "kicked"})
@@ -476,6 +519,7 @@ class Controller:
                 await self.kick(target)
         elif kind == "hello":
             client.name = clean_name(msg.get("name"))
+            first = not client.joined and not self._here(client)
             client.joined = True
             client.animal = msg.get("animal") if msg.get("animal") in ANIMALS else "ball"
             client.hevc = hevc_caps(msg.get("hevc"))
@@ -486,6 +530,8 @@ class Controller:
                 self.log_hevc(client)
             await self.room.broadcast(self.room.members_msg())
             await self.back_to_empty_room()
+            if first:
+                await self.arrived(client, msg.get("seen"))
             await self.check_remote()
             await self.check_codecs(who=client)
         elif kind == "netstat":
@@ -1231,6 +1277,9 @@ class Controller:
                 self.room.share_asks.pop(client_id, None)
             await self.room.broadcast(self.room.screen_msg())
         await self.stop_empty_room()
+        for gone in self.attendance.due():
+            await self.tell_viewers({"type": "status", "key": "viewer_lost" if gone.lost else "viewer_left",
+                                     "level": "info", "params": {"name": gone.name}})
         if cfg.buffer_wait == "skip":
             for client in self.room.expired_buffering():
                 log.info("ignoring buffering client %s", client.name)
@@ -2227,6 +2276,9 @@ async def api_subtitle_delete(track_id: str):
 
 
 # ---- WebSocket ---------------------------------------------------------------------------------
+PAGE_CLOSED = {1000, 1001, 1005}  # how a browser ends the connection of a page that is closed or reloaded
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     if not authorized(ws):
@@ -2237,6 +2289,7 @@ async def ws_endpoint(ws: WebSocket):
     client.on_dead = lambda: ctl.drop_dead(client)
     await client.send(ctl.welcome(client))
     await ctl.room.broadcast(ctl.room.members_msg())
+    how = "lost"
     try:
         while True:
             raw = await ws.receive_text()
@@ -2248,8 +2301,8 @@ async def ws_endpoint(ws: WebSocket):
                 continue
             if isinstance(msg, dict):
                 await ctl.handle(client, msg)
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as exc:
+        how = "left" if exc.code in PAGE_CLOSED else "lost"
     except Exception:
         # A viewer that vanished (browser closed, network gone) often first fails a send to
         # it; the socket is then marked closed and receiving raises a RuntimeError, not
@@ -2258,4 +2311,4 @@ async def ws_endpoint(ws: WebSocket):
             log.exception("websocket error")
     finally:
         with anyio.move_on_after(5, shield=True):
-            await ctl.leave(client)
+            await ctl.leave(client, how)
