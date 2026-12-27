@@ -224,8 +224,10 @@ def run(headed: bool) -> None:
             a.evaluate("""() => { const li = [...document.querySelectorAll('#trackList li')].find((n) => n.textContent.includes('başka sürüm'));
               li.querySelector('.align-btn').click(); }""")
             a.select_option(".align-ref", "sound")
-            a.evaluate("() => document.querySelector('.align-go').click()")
+            with a.expect_response(lambda r: "/api/subtitles/" in r.url and r.url.endswith(".json"), timeout=60000):
+                a.evaluate("() => document.querySelector('.align-go').click()")
             a.wait_for_function(f"() => {DBG}.tracks.some(t => t.source === 'aligned' && t.id === {DBG}.primary)", timeout=60000)
+            time.sleep(0.3)  # its lines have just arrived
             wrong, seen = [], 0
             for _ in range(24):
                 at, shown = a.evaluate(f"() => {{ const n = document.querySelector('#subPrimary'); return [{DBG}.filmTime, n.hidden ? '' : n.textContent]; }}")
