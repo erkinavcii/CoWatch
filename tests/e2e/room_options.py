@@ -70,8 +70,9 @@ def run(headed: bool) -> None:
                 ctx.add_init_script(HOOKS)
                 page = ctx.new_page()
                 page.on("pageerror", lambda exc, n=name: errors.append(f"{n} pageerror: {exc}"))
+                # 503: Settings asks for the torrents' size, and this test runs no torrent helper.
                 page.on("console", lambda msg, n=name: errors.append(f"{n} console: {msg.text}")
-                        if msg.type == "error" and "favicon" not in msg.text else None)
+                        if msg.type == "error" and "favicon" not in msg.text and "503" not in msg.text else None)
                 page.goto(f"http://127.0.0.1:{port}/?k={KEY}")
                 page.fill("#nameInput", name)
                 page.click("#joinForm button[type=submit]")
