@@ -37,13 +37,13 @@ def _name(path: str) -> str:
     return _EXT.sub("", parts[-1] if parts else path)
 
 
-def _find(path: str) -> Optional[tuple[int, int, int]]:
-    """(season, episode, where the marker ends in the name), or None."""
+def _find(path: str) -> Optional[tuple[int, int, int, int]]:
+    """(season, episode, where the marker ends in the name, where it starts), or None."""
     name = _name(path)
     for pattern in _SEASON_EPISODE:
         match = pattern.search(name)
         if match:
-            return int(match.group(1)), int(match.group(2)), match.end()
+            return int(match.group(1)), int(match.group(2)), match.end(), match.start()
     clean = re.sub(r"\[[^\]]*\]|\([^)]*\)", lambda m: " " * len(m.group(0)), name)  # [Group], (1080p)
     for pattern in _EPISODE_ONLY:
         match = pattern.search(clean)
@@ -54,7 +54,7 @@ def _find(path: str) -> Optional[tuple[int, int, int]]:
                 if found:
                     season = int(found.group(1))
                     break
-            return season, int(match.group(1)), match.end()
+            return season, int(match.group(1)), match.end(), match.start()
     return None
 
 
@@ -78,7 +78,7 @@ def label(path: str) -> str:
     found = _find(path)
     if not found:
         return re.sub(r"[._]+", " ", name).strip()[:80]
-    season, number, end = found
+    season, number, end, _ = found
     rest = re.sub(r"[._]+", " ", name[end:])
     junk = _JUNK.search(rest)
     if junk:
@@ -100,3 +100,20 @@ def pick_next(paths: list[str], current: str) -> Optional[str]:
     order = sorted(set(paths) | {current}, key=natural_key)
     at = order.index(current)
     return order[at + 1] if at + 1 < len(order) else None
+
+
+def _series(path: str) -> str:
+    """The name before the episode number, without group tags and punctuation: "show name"."""
+    found = _find(path)
+    name = re.sub(r"\[[^\]]*\]", " ", _name(path)[:found[3]] if found else _name(path))
+    return re.sub(r"[\W_]+", " ", name).strip().lower()
+
+
+def follows(current: str, after: str) -> bool:
+    """`after` is plainly the episode right after `current`: numbered, of the same series, the next
+    number or the first of the next season. Only such a file opens without anyone pressing a button:
+    the next video of a folder by name may be anything."""
+    here, there = episode(current), episode(after)
+    if here is None or there is None or _series(current) != _series(after):
+        return False
+    return there in ((here[0], here[1] + 1), (here[0] + 1, 1))

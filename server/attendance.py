@@ -50,6 +50,11 @@ class Attendance:
             gone.told = True
         return due
 
+    def just_lost(self, film: Optional[str], within: float) -> bool:
+        """Someone watching this film was cut off that lately and is not back."""
+        now = time.monotonic()
+        return any(g.lost and g.film == film and now - g.since < within for g in self.gone.values())
+
     def back(self, viewer: str, film: Optional[str], position: float, seen: object = None) -> Optional[Back]:
         """A viewer joins: None when they were not here before. `seen` is where the page itself
         stopped playing ({"at", "mediaKey"}): a player goes on from what it has in hand after the

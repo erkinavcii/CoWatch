@@ -327,6 +327,7 @@
       case 'retune': onRetune(msg); break;
       case 'resumed': onResumed(msg); break;
       case 'returned': onReturned(msg); break;
+      case 'next_soon': onNextSoon(msg); break;
       case 'progress': S.progress = msg; renderMediaInfo(); break;
       case 'subtitles': applyTracks(msg.tracks || []); break;
       case 'status': onStatus(msg); break;
@@ -3196,11 +3197,44 @@
   }, 1000);
   function nextCard () {
     const m = S.media;
-    if (!m || !m.next || NEXT.offeredFor !== m.mediaKey) return;
+    if (soonCard() || !m || !m.next || NEXT.offeredFor !== m.mediaKey) return;
     const card = shareCard(t('next_offer', { label: m.next.label }));
     card.dataset.next = '1';
-    const later = () => { NEXT.dismissed = m.mediaKey; NEXT.offeredFor = null; renderShareAsks(); };
+    const later = () => { // also when it would open by itself at the end (NEXT_EPISODE=auto)
+      NEXT.dismissed = m.mediaKey; NEXT.offeredFor = null;
+      send({ type: 'next_stop', mediaKey: m.mediaKey });
+      renderShareAsks();
+    };
     cardButtons(card, [[t('next_later'), 'ghost', later], [t('next_play'), 'primary', openNext]]);
+  }
+  // NEXT_EPISODE=auto: the server counts down at the end of an episode and opens the next one;
+  // everyone sees it and may stop it. The seconds change in place, so that a press is never lost.
+  const SOON = { ask: null, timer: null };
+  const soonText = () => t('next_soon', { label: SOON.ask.label, s: Math.max(1, Math.ceil((SOON.ask.until - performance.now()) / 1000)) });
+  function onNextSoon (msg) {
+    clearInterval(SOON.timer);
+    SOON.ask = msg.in > 0 ? { until: performance.now() + msg.in * 1000, label: msg.label, mediaKey: msg.mediaKey } : null;
+    if (SOON.ask) {
+      SOON.timer = setInterval(() => {
+        if (performance.now() > SOON.ask.until + 3000) { onNextSoon({ in: 0 }); return; } // cut off meanwhile
+        const text = $('#shareAsks [data-soon] span');
+        if (text) text.textContent = soonText();
+      }, 250);
+    }
+    renderShareAsks();
+  }
+  function soonCard () {
+    const ask = SOON.ask;
+    if (!ask || !S.media || S.media.mediaKey !== ask.mediaKey) return false;
+    const card = shareCard(soonText());
+    card.dataset.soon = '1';
+    const buttons = [[t('next_stop'), 'ghost', () => {
+      NEXT.dismissed = ask.mediaKey; NEXT.offeredFor = null;
+      send({ type: 'next_stop', mediaKey: ask.mediaKey });
+    }]];
+    if (canOpenNext()) buttons.push([t('next_now'), 'primary', openNext]);
+    cardButtons(card, buttons);
+    return true;
   }
   function onResumed (msg) {
     RESUMED.ask = { at: Number(msg.at) || 0, mediaKey: msg.mediaKey };
@@ -3487,6 +3521,7 @@
     el.qualityMbps.value = locked.has('quality') && cur.maxCopyKbps ? cur.maxCopyKbps / 1000 : v.qualityMbps;
     setRadio('bufferWait', pick('bufferWait', cur.bufferWait));
     setRadio('dropWait', pick('dropWait', cur.dropWait));
+    setRadio('nextEpisode', pick('nextEpisode', cur.nextEpisode));
     SH.dirs = [...pick('libraryDirs', cur.libraryDirs)];
     setRadio('mediaControl', pick('mediaControl', cur.mediaControl));
     el.osApiKey.value = pick('osApiKey', cur.osApiKey);
@@ -3598,6 +3633,7 @@
     const body = {
       connection: radio('connection'), quality: radio('quality'), qualityMbps: Number(el.qualityMbps.value) || 8,
       bufferWait: radio('bufferWait') || 'wait', dropWait: radio('dropWait') || 'go',
+      nextEpisode: radio('nextEpisode') || 'ask',
       libraryDirs: SH.dirs, mediaControl: radio('mediaControl'), port: Number(el.port.value) || 0,
       torrentUploadLimit: Math.max(0, Number(el.torrentUploadLimit.value) || 0), iceServers: el.iceServers.value,
       osApiKey: el.osApiKey.value.trim(), osUsername: el.osUsername.value.trim(),

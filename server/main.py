@@ -66,6 +66,9 @@ log = logging.getLogger("cowatch")
 SOUND = "sound"  # in place of a subtitle's id: align to the film's own sound (speech.py)
 PLAYBACK_LOG = "playback.log"
 PLAYBACK_LOG_MAX = 1_000_000
+AUTO_NEXT_S = 10  # NEXT_EPISODE=auto: the countdown at the end of an episode
+AUTO_START_S = 2.0  # ...the pages load the new one for this long before it starts
+AUTO_NEXT_IN_A_ROW = 3  # ...and after so many with nobody touching anything it rests
 
 COOKIE = "cw_key"
 VIEWER_COOKIE = "cw_viewer"  # one per browser, so the host's trust survives a reconnect
@@ -160,6 +163,10 @@ class Controller:
         self.last_jump = -math.inf  # monotonic: the last seek, after which everyone loads for a moment
         self.jumped_to = 0.0  # its film time: a stall is never taken back before it
         self.next_item: Optional[dict] = None  # the next episode of the film playing (find_next)
+        self.auto_task: Optional[asyncio.Task] = None  # NEXT_EPISODE=auto: the countdown, then the opening
+        self.auto_counting = False  # ...while the countdown shows on the pages
+        self.auto_off: Optional[str] = None  # the film whose countdown was stopped by hand
+        self.auto_run = 0  # episodes opened by themselves since anyone last touched anything
         self.positions = PositionStore(cfg.data_dir / "positions.json")  # where each film was left
         self.thumbs = ThumbMaker(cfg, ThumbStore(cfg.thumbs_dir))  # pictures over the seek bar (thumbs.py)
 
@@ -491,6 +498,7 @@ class Controller:
             if not client.chat_bucket.take(time.monotonic()):
                 await client.send({"type": "status", "key": "chat_slow", "level": "error", "params": {}})
                 return
+            self.auto_run = 0
             self.room.chat_seq += 1
             out = {"type": "chat", "id": self.room.chat_seq, "from": client.id, "name": client.name,
                    "color": client.color, "text": text, "ts": now_ms()}
@@ -603,7 +611,13 @@ class Controller:
                         self.room.seek(stalled_at)
                 await self.broadcast_state()
                 await self.room.broadcast(self.room.members_msg())
+        elif kind == "next_stop" and client.joined:  # "Stop" on the countdown, "Not now" on the card before it
+            if msg.get("mediaKey") == self.film_key():
+                self.auto_off, self.auto_run = self.film_key(), 0
+                await self.stop_auto_next()
         elif kind in ("play", "pause", "seek") and self.ready:
+            self.auto_run = 0
+            await self.stop_auto_next()
             if kind == "play":
                 if self.room.current_position() >= self.session.duration - 1.0:
                     await self.seek(0.0)  # play again from the start
@@ -896,6 +910,7 @@ class Controller:
             if resume:
                 self.room.seek(resume)  # paused there; everyone is told and may start from 0
             self.next_item = upcoming
+            self.auto_off = None
             # State first: clients pick their start position from it when the new stream loads.
             await self.broadcast_state()
             await self.broadcast_media()
@@ -934,7 +949,7 @@ class Controller:
             current = next((p for p, f in videos.items() if f["index"] == src.file_index), None)
             after = current and episodes.pick_next(list(videos), current)
             if after:
-                item = {"kind": "torrent", "label": episodes.label(after),
+                item = {"kind": "torrent", "label": episodes.label(after), "sure": episodes.follows(current, after),
                         "torrent": {"infoHash": src.info_hash, "fileIndex": videos[after]["index"]}}
                 content = next_content(src.content_type, src.content_id, episodes.episode(after))
                 if content:
@@ -945,7 +960,8 @@ class Controller:
             after = episodes.pick_next(names, path.name) if path.name in names else None
             if after:
                 kind = "library" if in_library(path) else "local"
-                item = {"kind": kind, "label": episodes.label(after), "path": str(path.parent / after)}
+                item = {"kind": kind, "label": episodes.label(after), "sure": episodes.follows(path.name, after),
+                        "path": str(path.parent / after)}
         if item is not None and audio_lang and audio_lang != "und":
             item["audioLang"] = audio_lang
         return item
@@ -954,6 +970,54 @@ class Controller:
         item = self.next_item
         self.start_open(torrent=item.get("torrent"), path=item.get("path"),
                         audio_lang=item.get("audioLang"), content=item.get("content"))
+
+    # NEXT_EPISODE=auto: at the end of an episode every page counts down and shows a button to stop
+    # it; then the next one opens and starts. The server decides, so the host need not be there.
+    async def plan_auto_next(self, session: MediaSession) -> None:
+        item, film = self.next_item, session.source.media_key
+        if cfg.next_episode != "auto" or item is None or not item.get("sure") or self.opening or film == self.auto_off:
+            return
+        if cfg.drop_wait == "wait" and self.attendance.just_lost(film, 60):
+            return  # cut off right at the end: the next one does not start without them
+        if self.auto_run >= AUTO_NEXT_IN_A_ROW:
+            await self.status("auto_next_rest", n=self.auto_run)  # everyone may be asleep
+            return
+        await self.stop_auto_next()
+        self.auto_counting = True
+        await self.tell_viewers({"type": "next_soon", "in": AUTO_NEXT_S, "label": item["label"], "mediaKey": film})
+
+        async def count_down() -> None:
+            await asyncio.sleep(AUTO_NEXT_S)
+            self.auto_counting = False
+            await self.tell_viewers({"type": "next_soon", "in": 0})
+            if (session is self.session and item is self.next_item and not self.opening and not self.room.playing
+                    and self.room.screen is None and self._anyone()):
+                self.auto_run += 1
+                await self._open_next_and_play()
+        self.auto_task = asyncio.create_task(count_down())
+
+    async def stop_auto_next(self) -> None:
+        """Someone pressed something: the countdown ends, and what is opening waits for a press."""
+        task, self.auto_task = self.auto_task, None
+        if task is not None:
+            task.cancel()
+        if self.auto_counting:
+            self.auto_counting = False
+            await self.tell_viewers({"type": "next_soon", "in": 0})
+
+    async def _open_next_and_play(self) -> None:
+        before = self.session
+        self.open_next()
+        await asyncio.wait([self.open_task])
+        session = self.session
+        if session is None or session is before:
+            return  # it did not open: the message says why
+        await asyncio.sleep(AUTO_START_S)
+        if session is self.session and self.ready and self.room.screen is None and self._anyone() and self.room.play():
+            await self.broadcast_state()
+
+    def _anyone(self) -> bool:
+        return any(c.joined for c in self.room.clients.values())
 
     def note_position(self, flush: bool = False) -> None:
         """Remembers where the room is in the film playing (written every 15 s at most)."""
@@ -1072,6 +1136,7 @@ class Controller:
                 pass
 
     async def close_media(self) -> None:
+        await self.stop_auto_next()
         await self.cancel_open()
         self._cancel_restart()
         self.note_position(flush=True)
@@ -1309,6 +1374,7 @@ class Controller:
             await self.broadcast_state()
             if session is not self.session or session.stream is None:
                 return
+            await self.plan_auto_next(session)
         self.note_position()
         progress = session.progress()
         if progress != self.last_progress:
@@ -1549,6 +1615,8 @@ async def lifespan(_app: FastAPI):
     ctl.note_position(flush=True)
     ctl.thumbs.stop()
     ctl._cancel_restart()
+    if ctl.auto_task is not None:
+        ctl.auto_task.cancel()
     if ctl.open_task is not None and not ctl.open_task.done():
         ctl.open_task.cancel()
     encoder_check.cancel()
@@ -1772,6 +1840,8 @@ async def api_media_open(body: OpenBody, request: Request):
             raise HTTPException(404, detail="unknown_stream")
     if not path and body.torrent is None and stream is None:
         raise HTTPException(400, detail="nothing_to_open")
+    ctl.auto_run = 0
+    await ctl.stop_auto_next()
     if ctl.opening:
         await ctl.cancel_open()  # the latest choice wins: no waiting for one that may never open
     torrent = body.torrent.model_dump() if body.torrent else None
@@ -1796,11 +1866,17 @@ async def api_media_next(body: NextBody, request: Request):
         raise HTTPException(403, detail="local_files_host_only")
     if item["kind"] == "library" and not is_trusted(request):
         raise HTTPException(403, detail="library_not_allowed")
+    ctl.auto_run = 0
+    await ctl.stop_auto_next()
     if ctl.opening:
         await ctl.cancel_open()
         if ctl.next_item is not item:  # that film did open, or the room was closed meanwhile
             raise HTTPException(409, detail="next_moved")
-    ctl.open_next()
+    if cfg.next_episode == "auto":  # chosen to run on: this one starts by itself, too
+        ctl.auto_task = asyncio.create_task(ctl._open_next_and_play())
+        await asyncio.sleep(0)  # so that a second click finds it opening
+    else:
+        ctl.open_next()
     return {"ok": True}
 
 
@@ -1860,6 +1936,7 @@ class SettingsBody(BaseModel):
     qualityMbps: float = Field(ge=1, le=200)
     bufferWait: Literal[CHOICES["bufferWait"]] = "wait"
     dropWait: Literal[CHOICES["dropWait"]] = "go"
+    nextEpisode: Literal[CHOICES["nextEpisode"]] = "ask"
     libraryDirs: list[str] = Field(max_length=50)
     mediaControl: Literal[CHOICES["mediaControl"]]
     port: int = Field(ge=1024, le=65535)
@@ -1926,7 +2003,7 @@ async def api_settings(request: Request):
         # what runs now: for the locked choices, the value from .env
         "current": {
             "connection": cfg.connection, "maxCopyKbps": cfg.max_copy_kbps, "transcodeKbps": cfg.transcode_kbps,
-            "bufferWait": cfg.buffer_wait, "dropWait": cfg.drop_wait,
+            "bufferWait": cfg.buffer_wait, "dropWait": cfg.drop_wait, "nextEpisode": cfg.next_episode,
             "libraryDirs": [str(d) for d in cfg.library_dirs], "mediaControl": cfg.media_control,
             "port": cfg.port, "torrentUploadLimit": cfg.torrent_upload_limit, "iceServers": cfg.ice_servers,
             "osApiKey": cfg.os_api_key, "osUsername": cfg.os_username,

@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server import main
-from server.episodes import episode, label, pick_next
+from server.episodes import episode, follows, label, pick_next
 from server.media import MediaSession, MediaSource, ProbeInfo
 from server.positions import KEEP, PositionStore
 
@@ -61,6 +61,16 @@ def test_the_next_one_is_the_next_episode_not_the_next_name():
             "Daredevil S01/Sample/daredevil.s01e02.sample.mkv", "Daredevil S01/Extras.mkv"]
     assert pick_next(pack, pack[0]) == pack[1]
     assert pick_next(pack, pack[1]) is None
+
+
+def test_only_the_plain_next_episode_of_the_same_series_may_open_by_itself():
+    assert follows("Show.S01E01.Pilot.720p.mkv", "Show S01E02 (1080p).mkv")
+    assert follows("Show.S01E10.mkv", "Show.S02E01.mkv")  # the next season
+    assert follows("Pack/Season 1/Episode 1.mkv", "Pack/Season 1/Episode 2.mkv")
+    assert follows("[Group] Anime - 07 [1080p].mkv", "[Other] Anime - 08 [720p].mkv")
+    for after in ("Show.S01E03.mkv", "Show.S01E01.mkv", "Show.S02E02.mkv", "Other.Show.S01E02.mkv", "Holiday.mp4"):
+        assert not follows("Show.S01E01.mkv", after), after
+    assert not follows("Part 1.mp4", "Part 2.mp4") and not follows("Film.2019.mkv", "Holiday 2.mp4")
 
 
 def test_without_numbers_the_order_is_by_name_counting_numbers_as_numbers():
@@ -132,7 +142,8 @@ def test_the_next_file_of_a_season_torrent(monkeypatch):
     session = _session(source, audio)
     session.set_audio(1)
     item = asyncio.run(main.ctl.find_next(session))
-    assert item == {"kind": "torrent", "label": "S01E05 World On Fire", "torrent": {"infoHash": "abc", "fileIndex": 1},
+    assert item == {"kind": "torrent", "label": "S01E05 World On Fire", "sure": True,
+                    "torrent": {"infoHash": "abc", "fileIndex": 1},
                     "content": {"type": "series", "id": "tt3322312:1:5"}, "audioLang": "en"}
     source.file_index = 1  # the last episode of the pack
     assert asyncio.run(main.ctl.find_next(_session(source))) is None
@@ -152,10 +163,10 @@ def test_the_next_file_in_a_folder_is_a_film_folder_or_the_hosts_own(tmp_path, m
     def find(path):
         source = MediaSource(kind="file", url=str(path), title=path.name, size=1, media_key="k")
         return asyncio.run(main.ctl.find_next(_session(source)))
-    assert find(films / "Show.S01E01.mkv") == {"kind": "library", "label": "S01E02",
+    assert find(films / "Show.S01E01.mkv") == {"kind": "library", "label": "S01E02", "sure": True,
                                                "path": str(films / "Show.S01E02.mkv")}
     assert find(films / "Show.S01E02.mkv") is None
-    assert find(own / "Part 1.mp4") == {"kind": "local", "label": "Part 2", "path": str(own / "Part 2.mp4")}
+    assert find(own / "Part 1.mp4") == {"kind": "local", "label": "Part 2", "sure": False, "path": str(own / "Part 2.mp4")}
     url = MediaSource(kind="url", url="https://example.com/a.mkv", title="a", size=1, media_key="u")
     assert asyncio.run(main.ctl.find_next(_session(url))) is None
 
@@ -175,7 +186,7 @@ def test_who_may_open_the_next_episode(monkeypatch):
 
         monkeypatch.setattr(main.ctl, "next_item", None)
         assert post(host).status_code == 404
-        monkeypatch.setattr(main.ctl, "next_item", {"kind": "local", "label": "Part 2", "path": "y.mkv"})
+        monkeypatch.setattr(main.ctl, "next_item", {"kind": "local", "label": "Part 2", "sure": False, "path": "y.mkv"})
         assert post(friend).json()["detail"] == "local_files_host_only"
         assert post(host, {"after": "an-older-film"}).json()["detail"] == "next_moved"
         assert post(host).status_code == 202
@@ -191,6 +202,176 @@ def test_who_may_open_the_next_episode(monkeypatch):
         monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, media_control="trusted"))
         assert post(friend).json()["detail"] == "media_trusted_only"
     assert opened == ["local", "library", "torrent"]
+
+
+def test_with_the_next_one_by_itself_the_button_starts_it_too(monkeypatch):
+    calls = []
+
+    async def open_and_play():
+        calls.append("play")
+    monkeypatch.setattr(main.ctl, "_open_next_and_play", open_and_play)
+    monkeypatch.setattr(main.ctl, "open_next", lambda: calls.append("open"))
+    source = MediaSource(kind="file", url="x.mkv", title="x", size=1, media_key="now-playing")
+    monkeypatch.setattr(main.ctl, "session", _session(source))
+    monkeypatch.setattr(main.ctl, "next_item", {"kind": "local", "label": "Part 2", "sure": False, "path": "y.mkv"})
+    with TestClient(main.app, base_url="http://localhost:8000", client=("127.0.0.1", 5)) as client:
+        headers = {"cookie": f"cw_key={KEY}; cw_viewer=next-host"}
+        for mode in ("ask", "auto"):
+            monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, next_episode=mode))
+            assert client.post("/api/media/next", json={"after": "now-playing"}, headers=headers).status_code == 202
+    assert calls == ["open", "play"]
+
+
+# ---- the next one by itself (NEXT_EPISODE=auto) ----------------------------------------------------
+class Page:
+    def __init__(self):
+        self.got = []
+
+    async def send_json(self, msg):
+        self.got.append(json.loads(json.dumps(msg)))
+
+    def heard(self, kind):
+        return [m for m in self.got if m["type"] == kind]
+
+
+def series(monkeypatch, episodes=9, **cfg):
+    """A room with Erkin (host) and Masha in episode 1 of a series; episodes open at once."""
+    monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, next_episode="auto", **cfg))
+    monkeypatch.setattr(main, "AUTO_NEXT_S", 0.05)
+    monkeypatch.setattr(main, "AUTO_START_S", 0.01)
+    ctl = main.Controller()
+
+    def put(number):
+        source = MediaSource(kind="file", url=f"{number}", title=f"E{number}", size=1, media_key=f"e{number}")
+        ctl.session = _session(source)
+        ctl.session.stream = type("Stream", (), {
+            "id": f"s{number}", "running": True, "returncode": None, "mode": "copy", "produced": lambda _s: 3000.0,
+            "ended": lambda _s: True, "stop": lambda _s: None})()
+        ctl.session.can_serve = lambda *_a, **_k: True
+        ctl.room.reset()
+        ctl.next_item = {"kind": "local", "label": f"S01E0{number + 1}", "sure": True} if number < episodes else None
+        ctl.auto_off = None
+
+    def open_next():
+        async def opening():
+            put(int(ctl.session.source.url) + 1)
+            ctl.opening = False
+        ctl.opening = True
+        ctl.open_task = asyncio.create_task(opening())
+    monkeypatch.setattr(ctl, "open_next", open_next)
+    monkeypatch.setattr(ctl.positions, "note", lambda *_a, **_k: None)
+    monkeypatch.setattr(ctl.positions, "maybe_save", lambda *_a, **_k: None)
+
+    async def nothing(*_args, **_kwargs):
+        pass
+    for name in ("check_remote", "check_codecs"):
+        monkeypatch.setattr(ctl, name, nothing)
+
+    async def join(name):
+        page = Page()
+        client = ctl.room.add(page, name.lower(), name == "Erkin")
+        await ctl.handle(client, {"type": "hello", "name": name})
+        return page, client
+
+    async def end():
+        ctl.room.seek(2999.9)
+        ctl.room.play()
+        await ctl._check_progress()
+        assert not ctl.room.playing or ctl.session is None
+
+    async def settle():
+        await asyncio.sleep(0.15)
+    put(1)
+    return ctl, join, end, settle
+
+
+def test_the_next_episode_opens_and_starts_by_itself_when_that_is_chosen(monkeypatch):
+    async def run():
+        ctl, join, end, settle = series(monkeypatch)
+        page, erkin = await join("Erkin")
+        friend, masha = await join("Masha")
+        await end()
+        await asyncio.sleep(0.01)
+        for p in (page, friend):  # everyone sees the countdown, and nothing of the file but its label
+            assert p.heard("next_soon") == [{"type": "next_soon", "in": main.AUTO_NEXT_S, "label": "S01E02", "mediaKey": "e1"}]
+        await settle()
+        assert ctl.film_key() == "e2" and ctl.room.playing
+        assert friend.heard("next_soon")[-1] == {"type": "next_soon", "in": 0}
+
+        # Anyone may stop it, and then this film's end stays an end; the wrong film's stop is nothing.
+        await end()
+        await ctl.handle(masha, {"type": "next_stop", "mediaKey": "e1"})
+        assert ctl.auto_counting
+        await ctl.handle(masha, {"type": "next_stop", "mediaKey": "e2"})
+        await settle()
+        assert ctl.film_key() == "e2" and not ctl.auto_counting
+        await end()
+        await settle()
+        assert ctl.film_key() == "e2"
+
+        # Play or a jump back during the countdown stops it, too; the next end counts again.
+        ctl.auto_off = None
+        await end()
+        await ctl.handle(erkin, {"type": "seek", "position": 100})
+        await settle()
+        assert ctl.film_key() == "e2" and page.heard("next_soon")[-1]["in"] == 0
+        await end()
+        await settle()
+        assert ctl.film_key() == "e3"
+
+        # Three by themselves with nobody touching anything: it rests. A chat message is a sign of life.
+        ctl.auto_run = 0
+        for number in (4, 5, 6):
+            await end()
+            await settle()
+            assert ctl.film_key() == f"e{number}" and ctl.room.playing
+        await end()
+        await settle()
+        assert ctl.film_key() == "e6" and page.heard("status")[-1]["key"] == "auto_next_rest"
+        await ctl.handle(masha, {"type": "chat", "text": "bir tane daha"})
+        await end()
+        await settle()
+        assert ctl.film_key() == "e7"
+        ctl.session = None
+
+    asyncio.run(run())
+
+
+def test_what_does_not_open_by_itself(monkeypatch):
+    async def run():
+        async def stays(change, **cfg):
+            ctl, join, end, settle = series(monkeypatch, **cfg)
+            await join("Erkin")
+            _, masha = await join("Masha")
+            await change(ctl, masha)
+            await end()
+            await settle()
+            assert ctl.film_key() == "e1" and not ctl.room.playing, change.__name__
+            ctl.session = None
+
+        async def only_asked(ctl, _masha):
+            monkeypatch.setattr(main, "cfg", dataclasses.replace(main.cfg, next_episode="ask"))
+
+        async def not_plainly_the_next(ctl, _masha):
+            ctl.next_item["sure"] = False
+
+        async def the_last_one(ctl, _masha):
+            ctl.next_item = None
+
+        async def someone_was_just_cut_off(ctl, masha):
+            await ctl.leave(masha, "lost")
+
+        async def a_screen_is_shared(ctl, masha):
+            ctl.room.screen = masha.id
+
+        async def everyone_has_gone(ctl, _masha):
+            for client in list(ctl.room.clients.values()):
+                await ctl.leave(client, "left")
+        for change in (only_asked, not_plainly_the_next, the_last_one, a_screen_is_shared, everyone_has_gone):
+            await stays(change)
+        await stays(someone_was_just_cut_off, drop_wait="wait")
+
+    asyncio.run(run())
 
 
 # ---- opening: the sound track's language, and where the film was left -----------------------------------
