@@ -35,6 +35,7 @@ from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key,
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
 from . import align, episodes, filepicker, library, netpanel, onboarding, stremio, tailscale, translate, updates
 from .attendance import Attendance, Gone
+from .awake import KeepAwake
 from .version import VERSION
 from .positions import PositionStore
 from .thumbs import ThumbMaker, ThumbStore
@@ -128,6 +129,7 @@ class Controller:
         self.tasks: list[asyncio.Task] = []
         self._relays: set[asyncio.Task] = set()
         self.screen_paused = False  # the film was paused for a screen share: it goes on afterwards
+        self.awake = KeepAwake()  # the host's computer does not sleep while the room watches (awake.py)
         self.attendance = Attendance()  # who left or was cut off, until they are back (attendance.py)
         self.translating: dict[str, str] = {}  # film -> the language of its translation running now
         self.aligning: Optional[str] = None  # the subtitle being aligned now (server/align.py)
@@ -1277,6 +1279,7 @@ class Controller:
                 self.room.share_asks.pop(client_id, None)
             await self.room.broadcast(self.room.screen_msg())
         await self.stop_empty_room()
+        self.awake.watch(self.room.playing, any(c.joined for c in self.room.clients.values()))
         for gone in self.attendance.due():
             await self.tell_viewers({"type": "status", "key": "viewer_lost" if gone.lost else "viewer_left",
                                      "level": "info", "params": {"name": gone.name}})
@@ -1446,6 +1449,7 @@ async def lifespan(_app: FastAPI):
     if cfg.update_check:
         ctl.tasks.append(asyncio.create_task(update_check.loop(cfg.update_delay_s)))
     yield
+    ctl.awake.hold(False)
     ctl.note_position(flush=True)
     ctl.thumbs.stop()
     ctl._cancel_restart()
