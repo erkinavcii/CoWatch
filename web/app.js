@@ -3293,7 +3293,10 @@
       const could = S.canLibrary;
       S.canLibrary = !!status.canLibrary;
       S.libraryConfigured = !!status.libraryConfigured;
-      S.canChangeMedia = status.canChangeMedia !== false;
+      if (S.canChangeMedia !== (status.canChangeMedia !== false)) {
+        S.canChangeMedia = !S.canChangeMedia;
+        renderTracks();
+      }
       if (S.canLibrary && !could && S.libraryConfigured) loadLibrary();
       S.osEnabled = !!status.osEnabled;
       S.torrent = status.torrent;
@@ -5564,6 +5567,7 @@
       }
       const del = document.createElement('button');
       del.type = 'button'; del.className = 'ghost'; del.textContent = t('delete');
+      del.hidden = !S.canChangeMedia;
       del.addEventListener('click', async () => {
         if (!confirm(t('confirm_delete'))) return;
         try { await api(`/api/subtitles/${track.id}`, { method: 'DELETE' }); } catch (err) { toast(errorText(err), 'error'); }

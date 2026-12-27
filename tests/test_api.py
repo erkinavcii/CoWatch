@@ -372,7 +372,85 @@ def test_media_control_trusted_keeps_the_film_to_the_host(monkeypatch):
                            ("/api/media/open", {"stream": "nope"})):
             resp = client.post(path, json=body, headers=guest)
             assert resp.status_code == 403 and resp.json()["detail"] == "media_trusted_only", path
+        resp = client.delete("/api/subtitles/anything", headers=guest)  # gone for everyone, like a closed film
+        assert resp.status_code == 403 and resp.json()["detail"] == "media_trusted_only"
+        assert client.delete("/api/subtitles/anything", headers=me).json()["detail"] == "no_media"
         assert client.post("/api/media/close", headers=me).status_code == 200
+
+
+def test_every_answer_keeps_the_room_out_of_other_pages():
+    with TestClient(app, base_url="http://localhost:8000", client=("127.0.0.1", 5)) as client:
+        for path in ("/", f"/?k={KEY}", "/static/app.js", "/api/status"):
+            headers = client.get(path, follow_redirects=False).headers
+            assert headers["x-frame-options"] == "DENY" and headers["content-security-policy"] == "frame-ancestors 'none'"
+            assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"] == "same-origin", path
+
+
+def test_the_log_does_not_show_the_key_of_the_room():
+    import logging
+
+    from server.main import HideKey
+
+    line = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                             ("100.64.0.7:1", "GET", f"/?k={KEY}&x=1", "1.1", 303), None)
+    assert HideKey().filter(line)
+    assert KEY not in line.getMessage() and "/?k=***&x=1" in line.getMessage()
+    with TestClient(app):  # both of uvicorn's logs have it once, however often the server starts
+        pass
+    with TestClient(app):
+        for name in ("uvicorn.access", "uvicorn.error"):
+            assert sum(isinstance(f, HideKey) for f in logging.getLogger(name).filters) == 1
+
+
+def test_a_file_behind_an_address_is_never_read_whole_for_its_hash():
+    """The hash needs the first and the last 64 KB. A server that says it serves ranges and sends
+    everything instead (some add-ons' links) must not fill the memory with the film."""
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from server.main import url_hash
+    from server.oshash import hash_from_chunks
+
+    size, sent = 200 * 1024 * 1024, []
+
+    class Handler(BaseHTTPRequestHandler):
+        ranges = False
+
+        def log_message(self, *args):
+            pass
+
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+
+        def do_GET(self):
+            whole = not type(self).ranges
+            left = size if whole else 65536
+            self.send_response(200 if whole else 206)
+            self.send_header("Content-Length", str(left))
+            self.end_headers()
+            letter = b"b" if "bytes=0-" not in self.headers["Range"] else b"a"
+            try:
+                while left > 0:
+                    self.wfile.write(letter * min(65536, left))
+                    left -= 65536
+                    sent.append(65536)
+            except OSError:
+                pass  # the other end had enough
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/film.mkv"
+        assert asyncio.run(url_hash(url)) == (size, None)
+        assert sum(sent) < size / 4
+        Handler.ranges = True
+        assert asyncio.run(url_hash(url)) == (size, hash_from_chunks(size, b"a" * 65536, b"b" * 65536))
+    finally:
+        httpd.shutdown()
 
 
 def test_an_open_that_hangs_can_be_cancelled_or_replaced(monkeypatch):

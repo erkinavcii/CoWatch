@@ -1435,7 +1435,23 @@ def with_viewer(request: Request, response: Response) -> Response:
     return response
 
 
+class HideKey(logging.Filter):
+    """uvicorn writes every request line to the log, and an invite link carries the room's key:
+    `GET /?k=…`. The log is what people send when something goes wrong."""
+
+    KEY = re.compile(r"([?&]k=)[^&\s\"]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.KEY.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
 def _setup_logging() -> None:
+    for name in ("uvicorn.access", "uvicorn.error"):
+        uvicorn_log = logging.getLogger(name)
+        if not any(isinstance(f, HideKey) for f in uvicorn_log.filters):
+            uvicorn_log.addFilter(HideKey())
     logger = logging.getLogger("cowatch")
     if not logger.handlers:
         handler = logging.StreamHandler()
@@ -1482,12 +1498,26 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Co-Watch", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# The room is never shown inside another site's page (clicks could be stolen there), files are only
+# what their type says, and no other site learns the address of the room.
+SAFE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+}
+
+
 @app.middleware("http")
 async def require_key(request: Request, call_next):
     path = request.url.path
     if (path.startswith("/api/") or path.startswith("/hls/")) and not authorized(request):
-        return JSONResponse({"detail": "unauthorized"}, status_code=401)
-    return await call_next(request)
+        response = JSONResponse({"detail": "unauthorized"}, status_code=401)
+    else:
+        response = await call_next(request)
+    for name, value in SAFE_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 UNAUTHORIZED_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -2288,7 +2318,9 @@ async def api_subtitle_search(body: SearchBody):
 
 
 @app.delete("/api/subtitles/{track_id}")
-async def api_subtitle_delete(track_id: str):
+async def api_subtitle_delete(track_id: str, request: Request):
+    """Deletes it for everyone, for good: whoever may close the film may do this."""
+    require_media_control(request)
     session = ctl._require_session()
     if not ctl.store.delete(session.source.media_key, track_id):
         raise HTTPException(404, detail="unknown_track")
