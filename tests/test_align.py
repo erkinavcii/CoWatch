@@ -158,7 +158,7 @@ def test_huge_end_timestamp_is_clamped():
         (1.0, 359999.0, "99:59:59 broken cue"),
         (align.MAX_SPAN_S + 100.0, 359999.0, "beyond limit"),
     ])
-    assert spans == [(0.0, align.MAX_SPAN_S)]
+    assert spans == [(0.0, 1.0 + align.MAX_CUE_S)]
     bits = align._bits([(0.0, 1e9)], align.FINE_S)
     assert bits.bit_length() <= round(align.MAX_SPAN_S * 1.1 / align.FINE_S) + 1
     ref = film(11, minutes=40)
@@ -166,3 +166,14 @@ def test_huge_end_timestamp_is_clamped():
     target.append((500.0, 359999.0, "corrupt end"))
     result = align.align(ref, target)
     assert result.score >= align.MIN_SCORE and abs(result.offset + 2.5) < 0.05
+
+
+def test_a_line_that_stays_all_film_long_does_not_hide_the_others():
+    """Some files carry the site's name from the first second to the last."""
+    ref = film(5)
+    late = [(s + 3.0, e + 3.0, text) for s, e, text in ref]
+    late.insert(0, (0.0, 5 * 3600.0, "www.example.com"))
+    result = align.align(ref, late)
+    assert result.score >= align.MIN_SCORE
+    fixed = result.apply(late)
+    assert abs(statistics.median(a[0] - b[0] for a, b in zip(fixed[1:], ref))) < 0.2

@@ -41,6 +41,7 @@ Cue = tuple[float, float, str]
 COARSE_S = 0.1
 FINE_S = 0.01
 MAX_SHIFT_S = 120.0
+MAX_CUE_S = 30.0  # a line on screen for longer (a site's name over the whole film) counts this much
 MAX_SPAN_S = 6 * 3600.0  # a cue beyond this (a broken file) is left out of the search
 RATIOS = (1.0, 25 / 23.976, 23.976 / 25, 24 / 25, 25 / 24, 23.976 / 24, 24 / 23.976)
 SCALE_FINE = 0.002  # ±0.2 % around the best ratio
@@ -128,7 +129,7 @@ def frame_rates(scale: float) -> Optional[list[float]]:
 # ---- speech as bits ---------------------------------------------------------------------------
 def intervals(cues: Iterable[Cue]) -> list[tuple[float, float]]:
     """Speech intervals: the cues' times, sorted and merged where they overlap or touch."""
-    spans = sorted((max(0.0, float(s)), min(float(e), MAX_SPAN_S))
+    spans = sorted((max(0.0, float(s)), min(float(e), max(0.0, float(s)) + MAX_CUE_S, MAX_SPAN_S))
                    for s, e, *_ in cues if s < MAX_SPAN_S and e > max(0.0, float(s)))
     merged: list[list[float]] = []
     for s, e in spans:

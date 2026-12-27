@@ -2622,6 +2622,7 @@
     if (stream) stream.getTracks().forEach((tr) => tr.stop());
     if (tell) send({ type: 'share_stop' });
     for (const peer of peers.values()) applyLocalTracks(peer);
+    applyFilmVolume(); // someone took the screen over: theirs is heard, mine was not
     renderScreen();
   }
   function onScreen (msg) {

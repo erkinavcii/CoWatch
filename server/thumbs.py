@@ -231,8 +231,9 @@ class ThumbStore:
             return False, "took too long"
         except BaseException:  # cancelled: another film, or the server stops
             if proc.poll() is None:
-                with suppress(OSError):
+                with suppress(OSError, subprocess.TimeoutExpired):
                     proc.kill()
+                    proc.wait(timeout=2)  # Windows keeps its folder locked until it is really gone
             raise
         finally:
             self.proc = None

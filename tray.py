@@ -63,7 +63,10 @@ def prepare() -> Path:
     log = data_dir / "cowatch.log"
     if sys.stdout is None or not sys.stdout.isatty():
         if log.is_file() and log.stat().st_size > LOG_LIMIT:
-            log.replace(log.with_suffix(".old.log"))
+            try:
+                log.replace(log.with_suffix(".old.log"))
+            except OSError:  # Windows: open in the Co-Watch that runs already, which this start only shows
+                pass
         stream = open(log, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 (lives as long as the app)
         sys.stdout = sys.stderr = stream
     return log
@@ -73,8 +76,12 @@ def already_running() -> bool:
     """One Co-Watch per user: a second start only opens the room of the first."""
     if os.name != "nt":
         return False
-    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\CoWatchTray")
-    return ctypes.windll.kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    # `use_last_error`: ctypes keeps the error of this very call; GetLastError() asked afterwards may
+    # already be another's.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ctypes.set_last_error(0)
+    kernel32.CreateMutexW(None, False, "Local\\CoWatchTray")
+    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
 
 
 def room_link() -> str:

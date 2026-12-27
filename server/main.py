@@ -97,13 +97,26 @@ async def url_hash(url: str) -> tuple[int, Optional[str]]:
             size = int(head.headers.get("content-length") or 0)
             if size < CHUNK or head.headers.get("accept-ranges", "").lower() != "bytes":
                 return size, None
-            first = await http.get(url, headers={"Range": f"bytes=0-{CHUNK - 1}"})
-            last = await http.get(url, headers={"Range": f"bytes={size - CHUNK}-{size - 1}"})
+            ends = [await _url_part(http, url, start) for start in (0, size - CHUNK)]
     except (httpx.HTTPError, ValueError):
         return 0, None
-    if first.status_code != 206 or last.status_code != 206:
+    if None in ends:
         return size, None
-    return size, hash_from_chunks(size, first.content[:CHUNK], last.content[:CHUNK])
+    return size, hash_from_chunks(size, *ends)
+
+
+async def _url_part(http: httpx.AsyncClient, url: str, start: int) -> Optional[bytes]:
+    """64 KB from `start`; None from a server that says it serves ranges and then sends the whole
+    file: not one byte more of that is read (it would all go to memory)."""
+    async with http.stream("GET", url, headers={"Range": f"bytes={start}-{start + CHUNK - 1}"}) as res:
+        if res.status_code != 206:
+            return None
+        got = b""
+        async for part in res.aiter_bytes():
+            got += part
+            if len(got) >= CHUNK:
+                break
+    return got[:CHUNK] if len(got) >= CHUNK else None
 
 
 def local_path(text: Optional[str]) -> Path:
@@ -939,6 +952,8 @@ class Controller:
             files = [f for f in info.get("files", []) if f.get("index") == session.source.file_index]
             if not files or files[0].get("progress", 0) < 1:
                 return  # not all of it is here yet: the next look
+            if key in self.embedded_tried:
+                return  # a slow answer: the look after this one was faster
         self.embedded_tried.add(key)
         have = {t.get("stream") for t in self.store.list(key) if t.get("source") == "embedded"}
         wanted = [s for s in session.info.subtitles if s["index"] not in have]
@@ -1687,6 +1702,8 @@ async def api_media_next(body: NextBody, request: Request):
         raise HTTPException(403, detail="library_not_allowed")
     if ctl.opening:
         await ctl.cancel_open()
+        if ctl.next_item is not item:  # that film did open, or the room was closed meanwhile
+            raise HTTPException(409, detail="next_moved")
     ctl.open_next()
     return {"ok": True}
 
