@@ -33,7 +33,7 @@ from starlette.websockets import WebSocketState
 
 from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key, subtitle_lang
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
-from . import align, episodes, filepicker, library, netpanel, onboarding, stremio, tailscale, translate, updates
+from . import align, episodes, filepicker, library, netpanel, onboarding, speech, stremio, tailscale, translate, updates
 from .attendance import Attendance, Gone
 from .awake import KeepAwake
 from .version import VERSION
@@ -63,6 +63,7 @@ from .net import tls
 from .torrent_client import HelperError, TorrentHelper
 
 log = logging.getLogger("cowatch")
+SOUND = "sound"  # in place of a subtitle's id: align to the film's own sound (speech.py)
 PLAYBACK_LOG = "playback.log"
 PLAYBACK_LOG_MAX = 1_000_000
 
@@ -146,6 +147,7 @@ class Controller:
         self.attendance = Attendance()  # who left or was cut off, until they are back (attendance.py)
         self.translating: dict[str, str] = {}  # film -> the language of its translation running now
         self.aligning: Optional[str] = None  # the subtitle being aligned now (server/align.py)
+        self.sound: tuple[tuple, list] = ((), [])  # the last film listened to (key, audio stream) and its speech
         self.open_task: Optional[asyncio.Task] = None  # the film being opened, to cancel
         self.opening_hash: Optional[str] = None  # its torrent, for the progress shown while it opens
         self.embedded_tried: set[str] = set()  # films whose own subtitles were read (or tried) this run
@@ -1176,32 +1178,53 @@ class Controller:
         return self.store.find(self.session.source.media_key, source="aligned", fromTrack=source_id,
                                reference=reference_id)
 
-    async def align_subtitle(self, source: dict, reference: dict) -> dict:
-        """Fits `source` onto `reference` in a worker thread; the result joins everyone's list as
-        a new subtitle. Everyone sees one notice for it. Raises align.AlignError."""
+    def has_sound(self) -> bool:
+        """The film's sound may be listened to (speech.py reads the whole file): a file on this
+        computer, or a torrent. That a torrent is all here is asked when it starts."""
+        session = self.session
+        return session is not None and bool(session.audio) and session.source.kind in ("file", "torrent")
+
+    async def _speech(self, session: MediaSession) -> list:
+        """When people speak in the film. Kept for the next subtitle of the same film."""
+        audio = session.audio
+        key = (session.source.media_key, audio["index"])
+        if self.sound[0] != key:
+            if session.source.kind == "torrent" and not await self._torrent_complete(session):
+                raise align.AlignError("the torrent is not all here yet", "align_not_ready")
+            spans = await speech.listen(cfg, session.source.url, audio, lambda: session is self.session)
+            self.sound = (key, spans)
+        return self.sound[1]
+
+    async def align_subtitle(self, source: dict, reference: Optional[dict]) -> dict:
+        """Fits `source` onto `reference` (None: the film's sound) in a worker thread; the result
+        joins everyone's list as a new subtitle. Everyone sees one notice for it. Raises
+        align.AlignError."""
         session = self.session
         key = session.source.media_key
-        about = {"lang": source["lang"], "label": source["label"]}
+        about = {"lang": source["lang"], "label": source["label"], "sound": reference is None}
         self.aligning = source["id"]
         try:
             await self.status("aligning", **about)
-            ref_cues = self.store.cues(key, reference["id"])
             cues = self.store.cues(key, source["id"])
-            result = await asyncio.to_thread(align.align, ref_cues, cues)
+            if reference is None:
+                result = await asyncio.to_thread(align.align_to_sound, await self._speech(session), cues)
+            else:
+                result = await asyncio.to_thread(align.align, self.store.cues(key, reference["id"]), cues)
             summary = result.summary()
-            log.info("aligned %s to %s: %s", source["id"], reference["id"], summary)
-            if result.score < align.MIN_SCORE:
+            log.info("aligned %s to %s: %s", source["id"], reference["id"] if reference else "the sound", summary)
+            if reference is not None and result.score < align.MIN_SCORE:
                 raise align.AlignError(f"confidence {result.score:.2f}", "align_unsure")
             if session is not self.session:
                 raise align.AlignError("the film was closed", "no_media")
             track = self.store.add(key, source["lang"], source["label"], "aligned", result.apply(cues),
-                                   extra={"fromTrack": source["id"], "reference": reference["id"],
+                                   extra={"fromTrack": source["id"], "reference": reference["id"] if reference else SOUND,
                                           "alignment": summary})
             await self.broadcast_tracks()
             await self.status("aligned", **about, track=track["id"], **{k: summary[k] for k in
                                                                        ("shift", "fps", "scale", "segments", "score")})
             return track
         except align.AlignError as exc:
+            log.info("%s was not aligned: %s", source["id"], exc)
             await self.status("align_failed", "error", **about, code=exc.code)
             raise
         except Exception as exc:  # keep the room usable whatever happened
@@ -1674,6 +1697,7 @@ async def api_status(request: Request):
             "busy": ctl.translating.get(ctl.session.source.media_key) if ctl.session is not None else None,
         },
         "canAlign": can_translate(request),
+        "canAlignSound": can_translate(request) and ctl.has_sound(),
     }
 
 
@@ -2233,24 +2257,27 @@ async def api_translate(body: TranslateBody, request: Request):
 
 
 class AlignBody(BaseModel):
-    reference: str = Field(max_length=20)  # the subtitle that fits the film
+    reference: str = Field(max_length=20)  # the subtitle that fits the film, or "sound"
 
 
 @app.post("/api/subtitles/{track_id}/align")
 async def api_subtitle_align(track_id: str, body: AlignBody, request: Request):
-    """Aligns a subtitle of the open film to another one (server/align.py) and stores the result
-    as a new subtitle for everyone. Who may: like starting a translation (can_translate)."""
+    """Aligns a subtitle of the open film to another one, or to the film's sound ("sound"), and
+    stores the result as a new subtitle for everyone (server/align.py). Who may: like starting a
+    translation (can_translate)."""
     if not can_translate(request):
         raise HTTPException(403, detail="align_trusted_only")
     if ctl.session is None:
         raise HTTPException(409, detail="no_media")
     tracks = {t["id"]: t for t in ctl.tracks()}
     source, reference = tracks.get(track_id), tracks.get(body.reference)
-    if source is None or reference is None:
+    if source is None or (reference is None and body.reference != SOUND):
         raise HTTPException(404, detail="unknown_subtitle")
-    if source["id"] == reference["id"]:
+    if reference is None and not ctl.has_sound():
+        raise HTTPException(400, detail="align_no_sound")
+    if reference is not None and source["id"] == reference["id"]:
         raise HTTPException(400, detail="align_same")
-    done = ctl.aligned_track(source["id"], reference["id"])
+    done = ctl.aligned_track(source["id"], body.reference)
     if done is not None:
         return {"track": done["id"], "cached": True, "alignment": done.get("alignment")}
     if ctl.aligning:
@@ -2258,7 +2285,7 @@ async def api_subtitle_align(track_id: str, body: AlignBody, request: Request):
     try:
         track = await ctl.align_subtitle(source, reference)
     except align.AlignError as exc:
-        raise HTTPException(422 if exc.code == "align_unsure" else 400, detail=exc.code) from None
+        raise HTTPException(422 if exc.code.startswith("align_unsure") else 400, detail=exc.code) from None
     return {"track": track["id"], "cached": False, "alignment": track["alignment"]}
 
 

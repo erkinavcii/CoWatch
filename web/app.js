@@ -3327,7 +3327,10 @@
       if (S.isHost) startShare();
       renderUpdate(status.update);
       if (status.ai) { AI.status = status.ai; renderAi(); }
-      if (ALIGN.allowed !== !!status.canAlign) { ALIGN.allowed = !!status.canAlign; renderTracks(); }
+      if (ALIGN.allowed !== !!status.canAlign || ALIGN.sound !== !!status.canAlignSound) {
+        ALIGN.allowed = !!status.canAlign; ALIGN.sound = !!status.canAlignSound;
+        renderTracks();
+      }
     } catch { /* offline: the websocket indicator already shows it */ }
   }
 
@@ -4347,7 +4350,7 @@
   // ---- automatic alignment to another subtitle (server/align.py): "Otomatik hizala" in the list
   // of this film's subtitles, with the subtitle to fit it to. The result is a new subtitle for
   // everyone ("… · hizalı"); one notice follows it for everyone, like a translation.
-  const ALIGN = { allowed: false, open: null, busy: null, toast: null, swap: null };
+  const ALIGN = { allowed: false, sound: false, open: null, busy: null, toast: null, swap: null };
   // Best references first: the file's own subtitles, then ones matched by the file's hash, then
   // my main subtitle (each in the same language first); never the subtitle itself or what was
   // made from it.
@@ -4356,8 +4359,12 @@
     return S.tracks.filter((tr) => tr.id !== track.id && tr.fromTrack !== track.id)
       .sort((a, b) => score(a) - score(b));
   }
+  const ALIGN_TOLD = ['align_unsure', 'align_unsure_sound', 'align_failed', 'align_empty', 'align_few_lines', 'align_not_ready', 'align_no_sound'];
   function alignControls (li, track) {
-    const refs = alignReferences(track);
+    // The film's own sound last: a subtitle that fits is quicker and surer (speech.py reads the
+    // whole film), but without one it is the only way that needs no hand.
+    const refs = alignReferences(track).map((tr) => [tr.id, trackLabel(tr)]);
+    if (ALIGN.sound) refs.push(['sound', t('align_sound')]);
     if (!ALIGN.allowed || !refs.length) return;
     const btn = document.createElement('button');
     btn.type = 'button'; btn.className = 'ghost align-btn'; btn.textContent = t('align_auto');
@@ -4370,7 +4377,7 @@
     const text = document.createElement('span'); text.textContent = t('align_reference');
     const select = document.createElement('select');
     select.className = 'align-ref'; select.title = t('align_reference');
-    fillSelect(select, refs.map((tr) => [tr.id, trackLabel(tr)]), refs[0].id);
+    fillSelect(select, refs, refs[0][0]);
     const go = document.createElement('button');
     go.type = 'button'; go.className = 'primary align-go'; go.textContent = t('align_go');
     go.disabled = !!ALIGN.busy;
@@ -4392,7 +4399,7 @@
       } catch (err) {
         // A failed alignment already has everyone's notice.
         const code = String(err && err.message).split(':')[0];
-        if (!['align_unsure', 'align_failed', 'align_empty'].includes(code)) toast(errorText(err), 'error');
+        if (!ALIGN_TOLD.includes(code)) toast(errorText(err), 'error');
       }
       renderTracks();
     });
@@ -4417,10 +4424,10 @@
     let text;
     if (msg.key === 'aligning') {
       ALIGN.busy = true;
-      text = t('status_aligning', { label: name });
+      text = t(params.sound ? 'status_aligning_sound' : 'status_aligning', { label: name });
     } else if (msg.key === 'aligned') {
       text = t('status_aligned', { label: name, how: alignNote(params) });
-      if (params.segments > 1) text += ` ${t('align_check')}`;
+      if (params.segments > 1 || params.sound) text += ` ${t('align_check')}`;
     } else {
       const key = `err_${params.code}`;
       const known = (I18N[prefs.uiLang] || {})[key] || I18N.en[key];

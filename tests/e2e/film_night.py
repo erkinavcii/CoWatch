@@ -8,20 +8,24 @@ Setup and usage as for two_viewers.py; about two minutes. `E2E_SHOTS=<folder>` k
 from __future__ import annotations
 
 import argparse
+import array
 import json
+import math
 import os
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import wave
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
 from two_viewers import DBG, KEY, RESULTS, blur, check, film_time, free_port, start_server
 
-FILM_S = 240
+FILM_S = 300
 PREFS = "cowatch.prefs.v1"
 TR = "Işığı söndür, çöpü üşenmeden götür: ĞÜŞİÖÇ ğüşıöç"
 RU = "Съешь ещё этих мягких булок, Ёжик"
@@ -56,12 +60,44 @@ HOOKS = """(() => {
 })();"""
 
 
-def srt(text: str, every: int = 4) -> str:
-    """A line every four seconds, there for three: `text`, then the second it starts at."""
+def dialogue() -> list[tuple[float, float]]:
+    """When someone speaks in the film: (start, end), never regular, as in a real one."""
+    rnd, at, lines = random.Random(5), 2.0, []
+    while at < FILM_S - 5:
+        end = at + rnd.choice([1.5, 2.0, 2.5, 3.0])
+        lines.append((round(at, 1), round(end, 1)))
+        at = end + rnd.choice([0.8, 1.2, 1.7, 2.4, 3.5])
+    return lines
+
+
+LINES = dialogue()
+
+
+def srt(text: str, late: float = 0.0) -> str:
+    """A subtitle of the film: `text` and the line's number for each moment someone speaks."""
     def at(s: float) -> str:
-        return f"00:{int(s) // 60:02d}:{int(s) % 60:02d},{int(s % 1 * 1000):03d}"
-    return "\n".join(f"{i + 1}\n{at(s)} --> {at(s + 3)}\n{text} [{s}]\n"
-                     for i, s in enumerate(range(0, FILM_S, every)))
+        return f"00:{int(s) // 60:02d}:{int(s) % 60:02d},{round(s % 1 * 1000):03d}"
+    return "\n".join(f"{i + 1}\n{at(s + late)} --> {at(e + late)}\n{text} [{i + 1}]\n" for i, (s, e) in enumerate(LINES))
+
+
+def expected(text: str, at: float) -> str | None:
+    """What a subtitle of the film shows at this moment; None close to a line's start or end."""
+    if any(abs(at - edge) < 0.35 for line in LINES for edge in line):
+        return None
+    return next((f"{text} [{i + 1}]" for i, (s, e) in enumerate(LINES) if s <= at < e), "")
+
+
+def make_sound(path: Path) -> None:
+    """A tone in the voice band where someone speaks, a quiet hum elsewhere."""
+    rate = 16000
+    def block(loud: float) -> bytes:  # 0.1 s
+        return array.array("h", (int(loud * math.sin(2 * math.pi * 800 * i / rate)) for i in range(rate // 10))).tobytes()
+    quiet, speech = block(150), block(8000)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(b"".join(speech if any(s <= i / 10 < e for s, e in LINES) else quiet for i in range(FILM_S * 10)))
 
 
 def make_film(tmp: Path) -> Path:
@@ -69,16 +105,17 @@ def make_film(tmp: Path) -> Path:
     tracks = [("signs", "tur", "TABELA"), ("full", "tur", TR), ("ru", "rus", RU)]
     for name, _, text in tracks:
         (tmp / f"{name}.srt").write_text(srt(text), encoding="utf-8")
+    make_sound(tmp / "sound.wav")
     path = tmp / "Film Gecesi.mkv"
     subs = [arg for name, _, _ in tracks for arg in ("-i", str(tmp / f"{name}.srt"))]
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24",
-        "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000", *subs,
+        "-i", str(tmp / "sound.wav"), *subs,
         "-map", "0:v", "-map", "1:a", "-map", "2", "-map", "3", "-map", "4",
         "-metadata:s:s:0", "language=tur", "-metadata:s:s:1", "language=tur", "-metadata:s:s:2", "language=rus",
         "-disposition:s:0", "forced", "-c:s", "srt",
-        "-t", str(FILM_S), "-c:v", "libx264", "-preset", "ultrafast", "-g", "48", "-pix_fmt", "yuv420p",
+        "-t", str(FILM_S), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-g", "48", "-pix_fmt", "yuv420p",
         "-c:a", "aac", str(path),
     ], check=True)
     return path
@@ -158,13 +195,12 @@ def run(headed: bool) -> None:
                   label(a, "primary") == "tr #2" and label(b, "primary") == "ru #3" and label(b, "secondary") == "tr #2",
                   f"{label(a, 'primary')} | {label(b, 'primary')} + {label(b, 'secondary')}")
             wrong, seen = [], 0
-            for _ in range(24):  # every line is there from second 4n to 4n + 3
+            for _ in range(24):
                 for page, node, text in ((a, "#subPrimary", TR), (b, "#subPrimary", RU), (b, "#subSecondary", TR)):
                     at, shown = page.evaluate(f"(q) => {{ const n = document.querySelector(q); return [{DBG}.filmTime, n.hidden ? '' : n.textContent]; }}", node)
-                    phase = at % 4
-                    if min(phase, abs(phase - 3), 4 - phase) < 0.35:
+                    want = expected(text, at)
+                    if want is None:
                         continue  # just coming or going
-                    want = f"{text} [{int(at // 4) * 4}]" if phase < 3 else ""
                     seen += 1
                     if shown != want:
                         wrong.append(f"{at:.2f}: {shown!r}")
@@ -173,6 +209,37 @@ def run(headed: bool) -> None:
                   f"{seen} looks; {wrong[:3]}")
             b.screenshot(path=str(shots / "masha-two-subtitles.png"))
             a.screenshot(path=str(shots / "erkin-desktop.png"))
+
+            # ---- a subtitle of another release, 7 s late, and none in its language that fits: aligned
+            # to the film's own sound
+            late = tmp / "başka sürüm.srt"
+            late.write_text(srt("ANDERE FASSUNG", late=7.0), encoding="utf-8")
+            a.evaluate("() => { document.querySelector('.add-subs').open = true; }")
+            a.set_input_files("#subFile", str(late))
+            a.fill("#subLang", "de")
+            a.evaluate("() => document.querySelector('#uploadForm button').click()")
+            a.wait_for_function(f"() => {DBG}.tracks.some(t => t.lang === 'de')", timeout=10000)
+            de = a.evaluate(f"() => {DBG}.tracks.find(t => t.lang === 'de').id")
+            a.select_option("#primarySel", de)
+            a.evaluate("""() => { const li = [...document.querySelectorAll('#trackList li')].find((n) => n.textContent.includes('başka sürüm'));
+              li.querySelector('.align-btn').click(); }""")
+            a.select_option(".align-ref", "sound")
+            a.evaluate("() => document.querySelector('.align-go').click()")
+            a.wait_for_function(f"() => {DBG}.tracks.some(t => t.source === 'aligned' && t.id === {DBG}.primary)", timeout=60000)
+            wrong, seen = [], 0
+            for _ in range(24):
+                at, shown = a.evaluate(f"() => {{ const n = document.querySelector('#subPrimary'); return [{DBG}.filmTime, n.hidden ? '' : n.textContent]; }}")
+                want = expected("ANDERE FASSUNG", at)
+                if want is not None:
+                    seen += 1
+                    if shown != want:
+                        wrong.append(f"{at:.2f}: {shown!r}, not {want!r}")
+                time.sleep(0.25)
+            check("a subtitle of another release is put in place by the film's sound", seen > 5 and not wrong,
+                  f"{seen} looks; {wrong[:3]}; {heard(a)[-2:]}")
+            a.select_option("#primarySel", a.evaluate(f"() => {DBG}.tracks.find(t => t.label === '#2').id"))
+            a.evaluate("() => window.scrollTo(0, 0)")
+            blur(a)
 
             # ---- a reload: the same subtitles, the same moment, and nobody is told
             signs = b.evaluate(f"() => {DBG}.tracks.find(t => t.forced).id")

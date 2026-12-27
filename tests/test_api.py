@@ -689,7 +689,7 @@ def test_a_subtitle_is_aligned_to_another_once_for_everyone(monkeypatch, tmp_pat
     class Session:
         def __init__(self):
             self.source = type("Source", (), {"media_key": "film1", "title": "Test Film", "kind": "file"})()
-            self.stream = None
+            self.stream = self.audio = None
 
         def stop(self):
             pass

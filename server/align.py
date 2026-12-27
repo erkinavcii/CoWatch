@@ -52,6 +52,13 @@ SPLIT_GAIN = 1.05  # a split must give 5 % more overlap than one offset
 SPLIT_MIN_CUES = 20
 SPLIT_MIN_SHARE = 0.1
 MIN_SCORE = 0.35
+# To the film's sound (align_to_sound): how far the best place stands out from all the others.
+SOUND_MIN_CUES = 40
+SOUND_MIN_PEAK = 6.0  # in standard deviations of the overlap at the other places; chance reaches about 4
+SOUND_MIN_PEAK_PART = 4.5  # each part of a split, found around a place already known
+SOUND_MAX_RIVAL = 0.6  # the next best place, as a share of the best one's rise
+ONSET_S = 0.4  # sound after a line's start against sound before it
+ONSET_REACH_S = 0.6
 
 
 class AlignError(Exception):
@@ -303,4 +310,62 @@ def align(reference: list[Cue], target: list[Cue]) -> Alignment:
     result = Alignment(segments, 0.0, 0.0)
     moved = intervals((result.segment_for(s).map(s), result.segment_for(s).map(e), "") for s, e in spans)
     result.score, result.overlap = _confidence(ref, moved)
+    return result
+
+
+# ---- to the film's sound ------------------------------------------------------------------------
+def _peak(ref_c: int, target: int, lag: int) -> tuple[float, float]:
+    """How far the overlap at this lag stands out: (standard deviations above the other lags' mean,
+    the best other lag's rise as a share of this one's)."""
+    reach = round(MAX_SHIFT_S / COARSE_S)
+    others = [_overlap(ref_c, target, k) for k in range(-reach, reach + 1) if abs(k - lag) > 3 / COARSE_S]
+    mean = sum(others) / len(others)
+    spread = math.sqrt(sum((v - mean) ** 2 for v in others) / len(others))
+    rise = _overlap(ref_c, target, lag) - mean
+    if spread <= 0 or rise <= 0:
+        return 0.0, 1.0
+    return rise / spread, (max(others) - mean) / rise
+
+
+def _onsets(ref_f: int, spans: list[tuple[float, float]], scale: float, offset: float) -> float:
+    """Lines stay on the screen after the words, which pulls the best overlap early; the start of a
+    line after a silence is where the sound begins."""
+    starts = [s * scale for i, (s, _) in enumerate(spans) if i == 0 or (s - spans[i - 1][1]) * scale >= ONSET_S]
+    if len(starts) < SOUND_MIN_CUES // 2:
+        return offset
+    after = _bits([(s, s + ONSET_S) for s in starts], FINE_S)
+    before = _bits([(s - ONSET_S, s) for s in starts], FINE_S)
+    centre, reach = round(offset / FINE_S), round(ONSET_REACH_S / FINE_S)
+    lag = max(range(centre - reach, centre + reach + 1),
+              key=lambda k: (_overlap(ref_f, after, k) - _overlap(ref_f, before, k), -abs(k - centre)))
+    return lag * FINE_S
+
+
+def align_to_sound(sound: list[tuple[float, float]], target: list[Cue]) -> Alignment:
+    """Like `align`, onto the moments when the film's sound may be speech (speech.loud_spans). Two
+    moments in three are right at best, so the overlap itself says little: what counts is that one
+    place stands out from all the others. Raises AlignError when none does."""
+    spans = intervals(target)
+    if not sound or not spans:
+        raise AlignError("no lines or no sound", "align_empty")
+    if len(spans) < SOUND_MIN_CUES:
+        raise AlignError(f"{len(spans)} lines", "align_few_lines")
+    ref_c, ref_f = _bits(sound, COARSE_S), _bits(sound, FINE_S)
+    scale, whole, lag = _coarse_scale(ref_c, spans)
+    peak, rival = _peak(ref_c, _bits(_scaled(spans, scale), COARSE_S), lag)
+    parts = [(-math.inf, spans, lag)]
+    split = _split(ref_c, spans, scale, whole)
+    if split is not None:
+        at, l_lag, r_lag = split
+        halves = [(-math.inf, [s for s in spans if s[0] < at], l_lag), (at, [s for s in spans if s[0] >= at], r_lag)]
+        peaks = [_peak(ref_c, _bits(_scaled(part, scale), COARSE_S), k) for _, part, k in halves]
+        if min(p for p, _ in peaks) >= SOUND_MIN_PEAK_PART and max(r for _, r in peaks) <= SOUND_MAX_RIVAL:
+            parts, peak, rival = halves, max(peak, *(p for p, _ in peaks)), max(r for _, r in peaks)
+    if peak < SOUND_MIN_PEAK or rival > SOUND_MAX_RIVAL:
+        raise AlignError(f"peak {peak:.1f}, rival {rival:.2f}", "align_unsure_sound")
+    segments = [Segment(start, scale, _onsets(ref_f, part, scale, _refine(ref_f, part, scale, k * COARSE_S)))
+                for start, part, k in parts]
+    result = Alignment(segments, 1.0 - rival, 0.0)
+    moved = intervals((result.segment_for(s).map(s), result.segment_for(s).map(e), "") for s, e in spans)
+    result.overlap = _confidence(sound, moved)[1]
     return result
