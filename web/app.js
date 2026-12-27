@@ -352,6 +352,7 @@
     if (msg.key === 'restarting') return; // the stage shows its own loader
     if (['translating', 'translated', 'translate_failed'].includes(msg.key)) { onAiStatus(msg, params); return; }
     if (['aligning', 'aligned', 'align_failed'].includes(msg.key)) { onAlignStatus(msg, params); return; }
+    if (msg.key.startsWith('auto_subs_')) { onAutoSubs(msg, params); return; }
     // Opening a film takes a few steps: the loader on the stage follows them, for everyone.
     if (OPEN_ORDER.includes(msg.key)) {
       S.opening = true;
@@ -1887,6 +1888,7 @@
     send({
       type: 'hello', name: prefs.name, color: prefs.color, animal: myAnimal(),
       mic: !!voice.mic, cam: !!voice.cam, hevc: S.sentHevc, seen: lastSeen(), again: beenIn,
+      ...myLanguages(),
     });
     beenIn = true;
   }
@@ -2945,9 +2947,37 @@
     }
     keepPick();
     savePrefs();
+    if (S.joined) send({ type: 'langs', ...myLanguages() });
     ensureCues(trackId);
     renderTracks();
     renderAll();
+  }
+  // The subtitles I read, for the server's own search (AUTO_SUBS, server/autosubs.py). Someone who
+  // never chose any here is guessed by the page's language; who turned them off wants none.
+  function myLanguages () {
+    const langs = [...new Set([prefs.primaryLang, prefs.secondaryLang].filter(Boolean))];
+    if (langs.length || Object.keys(prefs.picks).length) return { langs };
+    return { langs: [prefs.uiLang], langsGuessed: true };
+  }
+  function onAutoSubs (msg, params) {
+    const lang = params.lang;
+    params.lang = langName(lang);
+    if (msg.key === 'auto_subs_none') {
+      const tried = params.tried || [];
+      const name = (code) => (code === 'opensubtitles' ? 'OpenSubtitles'
+        : code.startsWith('os_') ? `OpenSubtitles (${t(`err_${code}`).replace(/[.!]$/, '')})` : t(`auto_subs_src_${code}`));
+      toast(t(tried.length ? 'status_auto_subs_none' : 'auto_subs_nothing', { ...params, tried: tried.map(name).join(', ') }), 'info', 9000);
+      return;
+    }
+    toast(t(params.unsure ? 'auto_subs_unsure' : `status_${msg.key}`, params), 'info', params.unsure ? 9000 : 5000);
+    if (msg.key !== 'auto_subs_found') return;
+    // It comes up by itself like any other of my language (applyTracks). Two more cases: only the
+    // file's signs-only subtitle was there until now, or I never chose any.
+    const current = S.tracks.find((tr) => tr.id === S.primary);
+    const never = !current && !prefs.primaryLang && !Object.keys(prefs.picks).length;
+    if (never || (prefs.primaryLang === lang && current && isForced(current))) selectTrack('primary', params.track);
+    const second = S.tracks.find((tr) => tr.id === S.secondary);
+    if (prefs.secondaryLang === lang && second && isForced(second)) selectTrack('secondary', params.track);
   }
   el.primarySel.addEventListener('change', () => selectTrack('primary', el.primarySel.value));
   el.secondarySel.addEventListener('change', () => selectTrack('secondary', el.secondarySel.value));
@@ -3522,6 +3552,7 @@
     setRadio('bufferWait', pick('bufferWait', cur.bufferWait));
     setRadio('dropWait', pick('dropWait', cur.dropWait));
     setRadio('nextEpisode', pick('nextEpisode', cur.nextEpisode));
+    setRadio('autoSubs', pick('autoSubs', cur.autoSubs));
     SH.dirs = [...pick('libraryDirs', cur.libraryDirs)];
     setRadio('mediaControl', pick('mediaControl', cur.mediaControl));
     el.osApiKey.value = pick('osApiKey', cur.osApiKey);
@@ -3633,7 +3664,7 @@
     const body = {
       connection: radio('connection'), quality: radio('quality'), qualityMbps: Number(el.qualityMbps.value) || 8,
       bufferWait: radio('bufferWait') || 'wait', dropWait: radio('dropWait') || 'go',
-      nextEpisode: radio('nextEpisode') || 'ask',
+      nextEpisode: radio('nextEpisode') || 'ask', autoSubs: radio('autoSubs') || 'off',
       libraryDirs: SH.dirs, mediaControl: radio('mediaControl'), port: Number(el.port.value) || 0,
       torrentUploadLimit: Math.max(0, Number(el.torrentUploadLimit.value) || 0), iceServers: el.iceServers.value,
       osApiKey: el.osApiKey.value.trim(), osUsername: el.osUsername.value.trim(),

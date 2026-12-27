@@ -35,6 +35,7 @@ from .addons import AddonError, AddonStore, episode_label, magnet, subtitle_key,
 from .config import AI_PRESETS, CHOICES, get_settings, load_saved, locked_settings, new_access_key, save_saved
 from . import align, episodes, filepicker, library, netpanel, onboarding, speech, stremio, tailscale, translate, updates
 from .attendance import Attendance, Back, Gone
+from .autosubs import LANGS_PER_VIEWER, AutoSubs
 from .awake import KeepAwake
 from .version import VERSION
 from .positions import PositionStore
@@ -153,6 +154,8 @@ class Controller:
         self.sound: tuple[tuple, list] = ((), [])  # the last film listened to (key, audio stream) and its speech
         self.open_task: Optional[asyncio.Task] = None  # the film being opened, to cancel
         self.opening_hash: Optional[str] = None  # its torrent, for the progress shown while it opens
+        self.embedded_task: Optional[asyncio.Task] = None  # the reading of them that runs now
+        self.autosubs = AutoSubs(self)  # AUTO_SUBS: finds the missing subtitles by itself (autosubs.py)
         self.embedded_tried: set[str] = set()  # films whose own subtitles were read (or tried) this run
         self.briefs: dict[tuple[str, str], str] = {}  # (film, source subtitle) -> its brief, for the next language
         # (film, source subtitle, language, model) -> what a translation that failed had finished
@@ -400,6 +403,23 @@ class Controller:
         task.add_done_callback(self._relays.discard)
 
     @staticmethod
+    def _set_langs(client: Client, msg: dict) -> None:
+        langs = msg.get("langs")
+        clean = [x for x in dict.fromkeys(langs if isinstance(langs, list) else []) if isinstance(x, str) and LANG_RE.match(x)]
+        client.langs, client.langs_guessed = clean[:LANGS_PER_VIEWER], msg.get("langsGuessed") is True
+
+    async def tell_readers(self, lang: str, msg: dict) -> None:
+        """To those who read subtitles in this language."""
+        for client in list(self.room.clients.values()):
+            if client.joined and lang in client.langs:
+                self._relay_to(client, msg)
+
+    def can_auto_translate(self, lang: str) -> bool:
+        """AUTO_SUBS=translate is the host's own yes to the cost, for a language someone chose."""
+        return cfg.ai_enabled and any(c.joined and not c.langs_guessed and lang in c.langs
+                                      for c in self.room.clients.values())
+
+    @staticmethod
     def _set_av(client: Client, msg: dict) -> bool:
         mic, cam = bool(msg.get("mic")), bool(msg.get("cam"))
         changed = (mic, cam) != (client.mic, client.cam)
@@ -578,6 +598,7 @@ class Controller:
             client.animal = msg.get("animal") if msg.get("animal") in ANIMALS else "ball"
             client.hevc = hevc_caps(msg.get("hevc"))
             self._set_av(client, msg)
+            self._set_langs(client, msg)
             taken = {c.color for c in self.room.clients.values() if c is not client and c.color}
             client.color = pick_color(msg.get("color"), taken)
             if "hevc" in msg:
@@ -588,6 +609,10 @@ class Controller:
                 await self.arrived(client, msg.get("seen"), again=msg.get("again") is True)
             await self.check_remote()
             await self.check_codecs(who=client)
+            self.autosubs.soon(cfg.auto_subs)
+        elif kind == "langs" and client.joined:
+            self._set_langs(client, msg)
+            self.autosubs.soon(cfg.auto_subs)
         elif kind == "netstat":
             self.on_netstat(client, msg)
         elif kind == "buffering":
@@ -919,6 +944,7 @@ class Controller:
             if resume:
                 await self.room.broadcast({"type": "resumed", "at": round(resume, 1), "mediaKey": source.media_key})
             self.embedded_soon(session)
+            self.autosubs.soon(cfg.auto_subs, opened=True)
             self.thumbs_soon(session)
 
     # ---- the next episode and resuming (episodes.py, positions.py)
@@ -1044,7 +1070,7 @@ class Controller:
         if all(s["index"] in have for s in session.info.subtitles):
             self.embedded_tried.add(key)
             return
-        asyncio.create_task(self.extract_embedded(session))
+        self.embedded_task = asyncio.create_task(self.extract_embedded(session))
 
     async def extract_embedded(self, session: MediaSession) -> None:
         key = session.source.media_key
@@ -1198,28 +1224,29 @@ class Controller:
             if best is None:
                 not_found.append(lang)
                 continue
-            attrs = best["attributes"]
-            file_id = attrs["files"][0]["file_id"]
-            existing = self.store.find(session.source.media_key, fileId=file_id)
-            if existing:
-                added.append(existing)
-                continue
-            data, meta = await self.os.download(file_id)
-            cues = parse_cues(decode_bytes(data, lang))
-            release = (attrs.get("release") or attrs["files"][0].get("file_name") or "").strip()
-            track = self.store.add(
-                session.source.media_key, lang, release[:80] or "OpenSubtitles", "opensubtitles", cues,
-                extra={"fileId": file_id, "hashMatch": bool(attrs.get("moviehash_match")),
-                       "remaining": meta.get("remaining")},
-            )
-            added.append(track)
+            added.append(await self.take_opensubtitle(session, best, lang))
         await self.broadcast_tracks()
         return {"added": added, "notFound": not_found}
 
-    async def addon_subtitles(self) -> list[dict]:
+    async def take_opensubtitle(self, session: MediaSession, best: dict, lang: str) -> dict:
+        """Downloads a search result into the film's subtitles; one that is there costs nothing."""
+        attrs = best["attributes"]
+        file_id = attrs["files"][0]["file_id"]
+        existing = self.store.find(session.source.media_key, fileId=file_id)
+        if existing:
+            return existing
+        data, meta = await self.os.download(file_id)
+        cues = parse_cues(decode_bytes(data, lang))
+        release = (attrs.get("release") or attrs["files"][0].get("file_name") or "").strip()
+        return self.store.add(
+            session.source.media_key, lang, release[:80] or "OpenSubtitles", "opensubtitles", cues,
+            extra={"fileId": file_id, "hashMatch": bool(attrs.get("moviehash_match")),
+                   "remaining": meta.get("remaining")},
+        )
+
+    async def addon_subtitles(self, session: Optional[MediaSession] = None) -> list[dict]:
         """Subtitles the add-ons offer for the open film, found by its id and file hash."""
-        session = self._require_session()
-        src = session.source
+        src = (session or self._require_session()).source
         if not src.content_id:
             return []
         # Each carries a `key`; a track made from it has the same one, so the page sees which
@@ -1340,19 +1367,21 @@ class Controller:
             self.aligning = None
 
     async def add_addon_subtitle(self, ref: str) -> dict:
-        session = self._require_session()
+        track = await self.take_addon_subtitle(self._require_session(), ref)
+        await self.broadcast_tracks()
+        return {**track, "key": subtitle_key(track["url"])}
+
+    async def take_addon_subtitle(self, session: MediaSession, ref: str) -> dict:
         item = self.addons.lookup(ref)
         if not item or item.get("kind") != "subtitle":
             raise HTTPException(404, detail="unknown_subtitle")
         existing = self.store.find(session.source.media_key, url=item["url"])
         if existing:
-            return {**existing, "key": subtitle_key(item["url"])}
+            return existing
         data = await self.addons.download(item["url"], MAX_SUBTITLE_BYTES)
         cues = parse_cues(decode_bytes(data, item["lang"]))
-        track = self.store.add(session.source.media_key, item["lang"], item.get("label") or item["addon"], "addon", cues,
-                               extra={"url": item["url"]})
-        await self.broadcast_tracks()
-        return {**track, "key": subtitle_key(item["url"])}
+        return self.store.add(session.source.media_key, item["lang"], item.get("label") or item["addon"], "addon", cues,
+                              extra={"url": item["url"]})
 
     # ---- background loops ---------------------------------------------------------------
     async def progress_loop(self) -> None:
@@ -1615,6 +1644,7 @@ async def lifespan(_app: FastAPI):
     ctl.note_position(flush=True)
     ctl.thumbs.stop()
     ctl._cancel_restart()
+    ctl.autosubs.stop()
     if ctl.auto_task is not None:
         ctl.auto_task.cancel()
     if ctl.open_task is not None and not ctl.open_task.done():
@@ -1937,6 +1967,7 @@ class SettingsBody(BaseModel):
     bufferWait: Literal[CHOICES["bufferWait"]] = "wait"
     dropWait: Literal[CHOICES["dropWait"]] = "go"
     nextEpisode: Literal[CHOICES["nextEpisode"]] = "ask"
+    autoSubs: Literal[CHOICES["autoSubs"]] = "off"
     libraryDirs: list[str] = Field(max_length=50)
     mediaControl: Literal[CHOICES["mediaControl"]]
     port: int = Field(ge=1024, le=65535)
@@ -2004,6 +2035,7 @@ async def api_settings(request: Request):
         "current": {
             "connection": cfg.connection, "maxCopyKbps": cfg.max_copy_kbps, "transcodeKbps": cfg.transcode_kbps,
             "bufferWait": cfg.buffer_wait, "dropWait": cfg.drop_wait, "nextEpisode": cfg.next_episode,
+            "autoSubs": cfg.auto_subs,
             "libraryDirs": [str(d) for d in cfg.library_dirs], "mediaControl": cfg.media_control,
             "port": cfg.port, "torrentUploadLimit": cfg.torrent_upload_limit, "iceServers": cfg.ice_servers,
             "osApiKey": cfg.os_api_key, "osUsername": cfg.os_username,

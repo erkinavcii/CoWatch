@@ -50,10 +50,10 @@ def test_saved_values_of_the_wrong_kind_are_dropped(tmp_path):
 
 
 def test_choices_become_the_variables_they_stand_for():
-    env = saved_env({**config.DEFAULTS, "connection": "http", "bufferWait": "skip", "dropWait": "wait", "nextEpisode": "auto",
+    env = saved_env({**config.DEFAULTS, "connection": "http", "bufferWait": "skip", "dropWait": "wait", "nextEpisode": "auto", "autoSubs": "find",
                      "libraryDirs": ["D:\\Films", "E:\\Series"], "quality": "manual", "qualityMbps": 6})
     assert env["TAILSCALE_SERVE"] == "0" and env["TAILSCALE_FUNNEL"] == "0"
-    assert env["BUFFER_WAIT"] == "skip" and env["DROP_WAIT"] == "wait" and env["NEXT_EPISODE"] == "auto"
+    assert env["BUFFER_WAIT"] == "skip" and env["DROP_WAIT"] == "wait" and env["NEXT_EPISODE"] == "auto" and env["AUTO_SUBS"] == "find"
     assert saved_env(config.DEFAULTS)["BUFFER_WAIT"] == "wait"
     assert env["LIBRARY_DIRS"] == "D:\\Films;E:\\Series"
     assert env["MAX_COPY_KBPS"] == "6000" and env["TRANSCODE_KBPS"] == "4800"
@@ -82,15 +82,19 @@ def test_auto_quality_converts_heavy_files_on_funnel_only(fresh, monkeypatch):
 
 
 def test_waiting_for_the_lost_and_the_next_episode_by_itself_are_off_until_chosen(fresh, monkeypatch):
-    for name in ("DROP_WAIT", "NEXT_EPISODE"):
+    for name in ("DROP_WAIT", "NEXT_EPISODE", "AUTO_SUBS"):
         monkeypatch.delenv(name, raising=False)
-    assert get_settings().drop_wait == "go" and get_settings().next_episode == "ask"
+    assert get_settings().drop_wait == "go" and get_settings().next_episode == "ask" and get_settings().auto_subs == "off"
     config.save_saved(fresh, {**config.DEFAULTS, "dropWait": "wait", "nextEpisode": "auto"})
     get_settings.cache_clear()
     assert get_settings().drop_wait == "wait" and get_settings().next_episode == "auto"
     monkeypatch.setenv("NEXT_EPISODE", "ask")
     get_settings.cache_clear()
     assert get_settings().next_episode == "ask" and "nextEpisode" in locked_settings()
+    for value, runs in (("translate", "translate"), ("FIND", "find"), ("yes", "off")):
+        monkeypatch.setenv("AUTO_SUBS", value)
+        get_settings.cache_clear()
+        assert get_settings().auto_subs == runs
 
 
 def test_settings_are_for_the_host_only(data):
@@ -117,11 +121,11 @@ def test_host_saves_settings(data, tmp_path):
         assert host.post("/api/settings", json=form(port=80)).status_code == 422
 
         saved = host.post("/api/settings", json=form(
-            connection="funnel", bufferWait="skip", dropWait="wait", nextEpisode="auto", libraryDirs=[f'"{films}"', " "], osUsername="me", osPassword="secret",
+            connection="funnel", bufferWait="skip", dropWait="wait", nextEpisode="auto", autoSubs="find", libraryDirs=[f'"{films}"', " "], osUsername="me", osPassword="secret",
             osApiKey="ignored", iceServers=" stun:a.example:3478 ,", port=8100))
         assert saved.json() == {"restart": False, "localLink": f"http://localhost:8100/?k={KEY}"}
         stored = json.loads((data / "settings.json").read_text(encoding="utf-8"))
-        assert stored["dropWait"] == "wait" and stored["nextEpisode"] == "auto"
+        assert stored["dropWait"] == "wait" and stored["nextEpisode"] == "auto" and stored["autoSubs"] == "find"
         assert stored["connection"] == "funnel" and stored["bufferWait"] == "skip" and stored["libraryDirs"] == [str(films)]
         assert stored["iceServers"] == "stun:a.example:3478" and stored["osPassword"] == "secret"
         assert stored["osApiKey"] == ""  # locked by the environment: not saved

@@ -102,6 +102,7 @@ CHOICES = {
     "bufferWait": ("wait", "skip"),
     "dropWait": ("go", "wait"),
     "nextEpisode": ("ask", "auto"),
+    "autoSubs": ("off", "find", "translate"),
     "mediaControl": ("everyone", "trusted"),
     "aiProvider": tuple(AI_PRESETS),
     "aiProtocol": ("", "openai", "anthropic", *MT_PROTOCOLS),  # "": the provider's own
@@ -115,6 +116,9 @@ DEFAULTS = {
     "qualityMbps": 8,  # manual: files above this are converted to 80% of it
     "bufferWait": "wait",  # wait: everyone waits · skip: the 60 s rule (stop waiting after 20 s, ignore stalls for 60 s)
     "dropWait": "go",  # a viewer's connection is cut · go: the film goes on · wait: it stops where they were until they are back
+    # Subtitles missing in a language of someone in the room · off: they search by hand · find: the
+    # sources are tried one after the other · translate: and when none has it, it is translated
+    "autoSubs": "off",
     "nextEpisode": "ask",  # the end of an episode · ask: a card offers the next one · auto: it opens after a countdown
     "libraryDirs": [],
     "mediaControl": "everyone",
@@ -139,6 +143,7 @@ ENV_NAMES = {
     "bufferWait": ("BUFFER_WAIT",),
     "dropWait": ("DROP_WAIT",),
     "nextEpisode": ("NEXT_EPISODE",),
+    "autoSubs": ("AUTO_SUBS",),
     "libraryDirs": ("LIBRARY_DIRS",),
     "mediaControl": ("MEDIA_CONTROL",),
     "port": ("PORT",),
@@ -206,6 +211,7 @@ def saved_env(saved: dict) -> dict[str, str]:
         "BUFFER_WAIT": saved["bufferWait"],
         "DROP_WAIT": saved["dropWait"],
         "NEXT_EPISODE": saved["nextEpisode"],
+        "AUTO_SUBS": saved["autoSubs"],
         "LIBRARY_DIRS": ";".join(saved["libraryDirs"]),
         "MEDIA_CONTROL": saved["mediaControl"],
         "PORT": str(int(saved["port"])),
@@ -267,6 +273,7 @@ class Settings:
     buffer_wait: str  # "wait": wait for stalled viewers; "skip": optional 60 s rule (release at 20 s, ignore 60 s)
     drop_wait: str  # "go": the film goes on without a viewer who was cut off; "wait": it waits for them
     next_episode: str  # "ask": a card offers the next episode; "auto": it opens by itself after a countdown
+    auto_subs: str  # "off", "find": the sources are tried in order for the room's languages, "translate": at last translated
     library_dirs: tuple[Path, ...]
     media_control: str  # "everyone" changes the film; "trusted" = only the host and co-hosts
     # add-ons
@@ -415,6 +422,7 @@ def get_settings() -> Settings:
         buffer_wait="skip" if _str(v, "BUFFER_WAIT").lower() == "skip" else "wait",
         drop_wait="wait" if _str(v, "DROP_WAIT").lower() == "wait" else "go",
         next_episode="auto" if _str(v, "NEXT_EPISODE").lower() == "auto" else "ask",
+        auto_subs=_str(v, "AUTO_SUBS").lower() if _str(v, "AUTO_SUBS").lower() in CHOICES["autoSubs"] else "off",
         library_dirs=_paths(v, "LIBRARY_DIRS"),
         media_control="trusted" if _str(v, "MEDIA_CONTROL").lower() == "trusted" else "everyone",
         addons_builtin=_int(v, "ADDONS_BUILTIN", 1) != 0,

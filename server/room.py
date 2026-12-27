@@ -56,6 +56,8 @@ class Client:
         self.mic = False
         self.cam = False
         self.hevc: dict[str, bool] = no_hevc()
+        self.langs: list[str] = []  # the subtitles this viewer reads (autosubs.py)...
+        self.langs_guessed = False  # ...or, never chosen, the language of their page
         self.last_poke = 0.0
         self.chat_bucket = Bucket()
         self.report_bucket = Bucket(REPORT_BURST, REPORT_REFILL_S)
