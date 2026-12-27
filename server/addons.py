@@ -271,16 +271,19 @@ class AddonStore:
 
     # ---- requests -------------------------------------------------------------------
     async def _fetch(self, url: str) -> dict:
+        body = bytearray()
         try:
-            resp = await self._client().get(url, timeout=15)
+            async with self._client().stream("GET", url, timeout=15) as resp:
+                if resp.status_code != 200:
+                    raise AddonError(f"add-on answered {resp.status_code}", "addon_unreachable")
+                async for part in resp.aiter_bytes():  # counted as it comes: never all of a huge answer
+                    body += part
+                    if len(body) > MAX_RESPONSE_BYTES:
+                        raise AddonError("add-on answer too large", "addon_unreachable")
         except httpx.HTTPError as exc:
             raise AddonError(f"request failed: {exc.__class__.__name__}", "addon_unreachable") from None
-        if resp.status_code != 200:
-            raise AddonError(f"add-on answered {resp.status_code}", "addon_unreachable")
-        if len(resp.content) > MAX_RESPONSE_BYTES:
-            raise AddonError("add-on answer too large", "addon_unreachable")
         try:
-            data = resp.json()
+            data = json.loads(bytes(body))
         except ValueError:
             raise AddonError("add-on did not answer with JSON", "addon_unreachable") from None
         if not isinstance(data, dict):

@@ -55,4 +55,6 @@ def resolve(dirs: tuple[Path, ...], index: int, rel: str) -> Path:
     path = (root / rel).resolve()
     if not path.is_relative_to(root) or path == root or not is_video(path.name) or not path.is_file():
         raise LibraryError("not in the film folder")
+    if any(part.startswith(".") for part in path.relative_to(root).parts[:-1]):
+        raise LibraryError("not in the film folder")  # `scan` does not show what is in a hidden folder
     return path

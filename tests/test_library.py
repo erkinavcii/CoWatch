@@ -31,6 +31,7 @@ def test_resolve_stays_inside_the_folder(tmp_path):
     dirs = (films,)
     assert resolve(dirs, 0, "Sub/b.MKV") == (films / "Sub" / "b.MKV").resolve()
     for index, rel in [(1, "a.mp4"), (-1, "a.mp4"), (0, "../outside.mkv"), (0, str(tmp_path / "outside.mkv")),
-                       (0, "notes.txt"), (0, ""), (0, "."), (0, "missing.mkv")]:
+                       (0, "notes.txt"), (0, ""), (0, "."), (0, "missing.mkv"),
+                       (0, ".hidden/c.mkv")]:  # not in the list, so not to be opened by its name either
         with pytest.raises(LibraryError):
             resolve(dirs, index, rel)

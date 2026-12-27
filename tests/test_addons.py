@@ -195,3 +195,26 @@ def test_addon_queries_run_in_parallel(tmp_path, monkeypatch):
             await store.aclose()
 
     asyncio.run(run())
+
+
+def test_an_endless_answer_is_cut_off_while_it_comes(store, monkeypatch):
+    """The size was looked at after the whole answer was in memory."""
+    monkeypatch.setattr(addons, "MAX_RESPONSE_BYTES", 1000)
+    sent = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(10_000):
+                sent.append(1)
+                yield b"x" * 100
+
+    store.transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=Endless()))
+    store._http = None
+
+    async def run():
+        with pytest.raises(AddonError):
+            await store._fetch("https://streams.example/manifest.json")
+        await store.aclose()
+
+    asyncio.run(run())
+    assert len(sent) < 100
