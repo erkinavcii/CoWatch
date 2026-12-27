@@ -775,6 +775,8 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
   .qr { display: none; } /* the phone is the one that would scan it */
   .stage.mini { width: 58vw; right: 10px; bottom: 10px; }
   .settings-card { margin: 0; padding: 14px; }
+  .track-list li { flex-wrap: wrap; justify-content: flex-end; } /* the buttons of who may align go under the name */
+  .track-list .label { flex: 1 1 60%; }
   .field.mbps { margin-left: 0; }
   .poster-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
   .title-info { grid-template-columns: 80px 1fr; }
