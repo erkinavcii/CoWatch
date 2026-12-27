@@ -478,7 +478,7 @@ def check_screen(host: Page, guest: Page) -> None:
 
 def check_third_viewer(browser, base: str, host: Page, guest: Page) -> None:
     """A third viewer turns the camera and microphone on in the preview before joining."""
-    ctx = browser.new_context(viewport={"width": 1100, "height": 720},
+    ctx = browser.new_context(viewport={"width": 1100, "height": 720}, locale="tr-TR",
                               extra_http_headers={"Tailscale-User-Login": "third@example.com"})
     third = ctx.new_page()
     watch_console(third, "third")
@@ -561,8 +561,8 @@ def run(headed: bool) -> None:
             browser = pw.chromium.launch(
                 headless=not headed,
                 args=FAKE_MEDIA + [f"--use-file-for-fake-audio-capture={voice}", "--autoplay-policy=no-user-gesture-required"])
-            host_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
-            guest_ctx = browser.new_context(viewport={"width": 900, "height": 700},
+            host_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, locale="tr-TR")
+            guest_ctx = browser.new_context(viewport={"width": 900, "height": 700}, locale="tr-TR",
                                             extra_http_headers={"Tailscale-User-Login": "friend@example.com"})
             host, guest = host_ctx.new_page(), guest_ctx.new_page()
             for name, page in (("host", host), ("guest", guest)):
