@@ -1,4 +1,4 @@
-﻿# CoWatch'ı başlatır: Tailscale kapalıysa açar, sunucuyu proje venv'iyle çalıştırır
+﻿# CoWatch'ı başlatır: Tailscale kuruluysa ve kapalıysa açar, sunucuyu proje venv'iyle çalıştırır
 # (yeni pencerede, loglar orada) ve odayı tarayıcıda açar. Masaüstü kısayolu bunu çalıştırır.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -52,9 +52,12 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 
-# 1. Tailscale (internet linki için gerekli)
-$tailscaleWasReady = Tailscale-Ready
-if (-not $tailscaleWasReady) {
+# 1. Tailscale (internet linki için gerekli; kurulu değilse oda bu bilgisayarda ve ev ağında açılır)
+$hasTailscale = Test-Path $tailscale
+$tailscaleWasReady = $hasTailscale -and (Tailscale-Ready)
+if (-not $hasTailscale) {
+    Write-Host "Tailscale kurulu değil: internet linki olmayacak." -ForegroundColor Yellow
+} elseif (-not $tailscaleWasReady) {
     Write-Host "Tailscale açılıyor..."
     if (-not (Get-Process -Name 'tailscale-ipn' -ErrorAction SilentlyContinue)) {
         Start-Process $tray
@@ -67,7 +70,7 @@ if (-not $tailscaleWasReady) {
 # 2. Sunucu
 if (Server-Up) {
     Write-Host "CoWatch zaten çalışıyor."
-    if (-not $tailscaleWasReady) {
+    if ($hasTailscale -and -not $tailscaleWasReady) {
         Write-Host "Not: Tailscale yeni açıldı. İnternet linki için CoWatch'ı kapatıp bu kısayolu yeniden çalıştır." -ForegroundColor Yellow
     }
 } else {
